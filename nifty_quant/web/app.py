@@ -24,8 +24,9 @@ from fastapi.templating import Jinja2Templates
 from nifty_quant.application.backtest_runner import load_config
 from nifty_quant.application.job_manager import JobManager, JobStatus
 from nifty_quant.auth.dependencies import get_current_user, get_optional_user
-from nifty_quant.auth.models import User, init_db
+from nifty_quant.auth.models import User, ensure_demo_user, init_db
 from nifty_quant.auth.router import router as auth_router
+from nifty_quant.auth.service import get_demo_credentials
 from nifty_quant.domain.strategies.registry import available_strategies
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -45,6 +46,8 @@ async def lifespan(_: FastAPI):
 
     if db.database is None:
         init_db()
+    else:
+        ensure_demo_user()
     yield
 
 
@@ -260,10 +263,25 @@ async def websocket_backtest_progress(websocket: WebSocket, job_id: str) -> None
         job_manager.remove_listener(job_id, listener)
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> RedirectResponse:
+    """Redirect legacy /favicon.ico requests to the SVG favicon."""
+    return RedirectResponse(url="/static/favicon.svg", status_code=307)
+
+
 @app.get("/login", response_class=HTMLResponse)
 def login_page(request: Request) -> HTMLResponse:
     """Render the login and registration page."""
-    return templates.TemplateResponse(request, "login.html")
+    # TODO(security): Add CSRF protection and rate limiting on auth endpoints
+    # when expanding beyond educational/demo usage.
+    demo_credentials = get_demo_credentials()
+    response = templates.TemplateResponse(
+        request,
+        "login.html",
+        {"demo_credentials": demo_credentials},
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/", response_class=HTMLResponse)

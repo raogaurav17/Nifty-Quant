@@ -6,7 +6,9 @@ In production, always set ``SECRET_KEY`` to a strong random value.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
+import logging
 import os
 import re
 import uuid
@@ -29,6 +31,46 @@ ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.environ.get("ACCESS_TOKEN_EXPIRE_MINUT
 REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.environ.get("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
 
 _EMAIL_RE = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
+_USERNAME_RE = re.compile(r"^[a-zA-Z0-9_-]{3,100}$")
+_DEFAULT_DEMO_USERNAME = "demo"
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DemoCredentials:
+    """Environment-configured demo account credentials."""
+
+    email: str
+    username: str
+    password: str
+
+
+def get_demo_credentials() -> DemoCredentials | None:
+    """Return validated demo credentials from env vars, or ``None`` if disabled.
+
+    Reads ``DEMO_USER_EMAIL``, ``DEMO_USER_PASSWORD``, and optional
+    ``DEMO_USER_USERNAME`` dynamically from the environment so credentials are
+    never hardcoded in source control.
+    """
+    raw_email = os.environ.get("DEMO_USER_EMAIL", "").strip().lower()
+    raw_password = os.environ.get("DEMO_USER_PASSWORD", "")
+    if not raw_email or not raw_password:
+        return None
+
+    username = os.environ.get("DEMO_USER_USERNAME", _DEFAULT_DEMO_USERNAME).strip() or _DEFAULT_DEMO_USERNAME
+
+    if not validate_email(raw_email):
+        logger.warning("Ignoring demo user config: DEMO_USER_EMAIL is not a valid email")
+        return None
+    if not _USERNAME_RE.match(username):
+        logger.warning("Ignoring demo user config: DEMO_USER_USERNAME has invalid format")
+        return None
+    if len(raw_password) < 8 or len(raw_password) > 128:
+        logger.warning("Ignoring demo user config: DEMO_USER_PASSWORD must be 8-128 characters")
+        return None
+
+    return DemoCredentials(email=raw_email, username=username, password=raw_password)
 
 
 # ── Password hashing (bcrypt) ───────────────────────────────────────────────

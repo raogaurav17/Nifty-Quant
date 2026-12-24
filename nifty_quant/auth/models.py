@@ -7,7 +7,8 @@ that variable is absent so local development and the test suite stay simple.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -16,7 +17,11 @@ import uuid
 
 from dotenv import load_dotenv
 
+from nifty_quant.auth.service import get_demo_credentials, hash_password, verify_password
+
 load_dotenv(".env.local")
+
+logger = logging.getLogger(__name__)
 
 try:
     import psycopg
@@ -103,16 +108,21 @@ class User:
     def create(cls, *, email: str, username: str, hashed_password: str) -> "User":
         user_id = str(uuid.uuid4())
         ph = db.placeholder()
+        created_at: Any = (
+            datetime.now(timezone.utc)
+            if db.is_postgres()
+            else datetime.now(timezone.utc).isoformat()
+        )
         query = f"""
-            INSERT INTO users (id, email, username, hashed_password)
-            VALUES ({ph}, {ph}, {ph}, {ph})
+            INSERT INTO users (id, email, username, hashed_password, is_active, created_at)
+            VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})
             RETURNING id, email, username, hashed_password, is_active, created_at
         """
         try:
             with db.connection() as connection:
                 row = connection.execute(
                     query,
-                    (user_id, email, username, hashed_password),
+                    (user_id, email, username, hashed_password, True, created_at),
                 ).fetchone()
                 connection.commit()
         except Exception as exc:
@@ -150,6 +160,18 @@ class User:
     def get_by_id(cls, user_id: str) -> "User":
         return cls.get(("id", user_id))
 
+    def update_password(self, hashed_password: str) -> None:
+        """Update the user's password hash and ensure the account is active."""
+        ph = db.placeholder()
+        with db.connection() as connection:
+            connection.execute(
+                f"UPDATE users SET hashed_password = {ph}, is_active = {ph} WHERE id = {ph}",
+                (hashed_password, True, self.id),
+            )
+            connection.commit()
+        self.hashed_password = hashed_password
+        self.is_active = True
+
 
 @dataclass
 class RefreshToken:
@@ -172,17 +194,22 @@ class RefreshToken:
     ) -> "RefreshToken":
         token_id = str(uuid.uuid4())
         ph = db.placeholder()
+        created_at: Any = (
+            datetime.now(timezone.utc)
+            if db.is_postgres()
+            else datetime.now(timezone.utc).isoformat()
+        )
         query = f"""
             INSERT INTO refresh_tokens
-                (id, user_id, token_hash, expires_at)
-            VALUES ({ph}, {ph}, {ph}, {ph})
+                (id, user_id, token_hash, expires_at, revoked, created_at)
+            VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})
             RETURNING id, user_id, token_hash, expires_at, revoked, created_at
         """
         try:
             with db.connection() as connection:
                 row = connection.execute(
                     query,
-                    (token_id, user.id, token_hash, expires_at),
+                    (token_id, user.id, token_hash, expires_at, False, created_at),
                 ).fetchone()
                 connection.commit()
         except Exception as exc:
@@ -238,7 +265,7 @@ class RefreshToken:
 
 def _is_integrity_error(exc: Exception) -> bool:
     if isinstance(exc, sqlite3.IntegrityError):
-        return True
+        return "unique" in str(exc).lower()
     return psycopg is not None and isinstance(exc, psycopg.errors.UniqueViolation)
 
 
@@ -287,3 +314,44 @@ def init_db(db_path: str | None = None) -> None:
             """
         )
         connection.commit()
+
+    ensure_demo_user()
+
+
+def ensure_demo_user() -> User | None:
+    """Idempotently seed or sync the env-configured demo account in the database."""
+    creds = get_demo_credentials()
+    if creds is None:
+        return None
+
+    try:
+        user = User.get(("email", creds.email))
+    except User.DoesNotExist:
+        try:
+            return User.create(
+                email=creds.email,
+                username=creds.username,
+                hashed_password=hash_password(creds.password),
+            )
+        except IntegrityError:
+            try:
+                user = User.get(("email", creds.email))
+            except User.DoesNotExist:
+                fallback_username = f"{creds.username[:90]}_{uuid.uuid4().hex[:8]}"
+                logger.warning(
+                    "Demo username '%s' is already taken; seeding demo user as '%s'",
+                    creds.username,
+                    fallback_username,
+                )
+                try:
+                    return User.create(
+                        email=creds.email,
+                        username=fallback_username,
+                        hashed_password=hash_password(creds.password),
+                    )
+                except IntegrityError:
+                    return User.get(("email", creds.email))
+
+    if not verify_password(creds.password, user.hashed_password) or not user.is_active:
+        user.update_password(hash_password(creds.password))
+    return user

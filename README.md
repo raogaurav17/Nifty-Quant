@@ -190,6 +190,15 @@ Add the generated value to your local `.env.local` file:
 SECRET_KEY=<long random JWT signing key>
 ```
 
+Optionally, configure a demo account to seed automatically on startup and display
+with a quick-fill button on `/login`:
+
+```text
+DEMO_USER_EMAIL=<demo email address>
+DEMO_USER_PASSWORD=<demo password (8-128 chars)>
+DEMO_USER_USERNAME=demo
+```
+
 The Neon CLI populates these values in `.env.local`:
 
 ```text
@@ -214,6 +223,10 @@ In **Vercel → Project → Settings → Environment Variables**, add:
 ```text
 DATABASE_URL=<Neon pooled connection string>
 SECRET_KEY=<same or separately generated random JWT secret>
+# Optional: enable auto-seeded demo login card on /login
+DEMO_USER_EMAIL=<demo email address>
+DEMO_USER_PASSWORD=<demo password (8-128 chars)>
+DEMO_USER_USERNAME=demo
 ```
 
 Use the pooled `DATABASE_URL` for application traffic. Keep

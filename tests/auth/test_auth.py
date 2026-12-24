@@ -8,8 +8,14 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from nifty_quant.auth.models import User, RefreshToken, init_db, db
-from nifty_quant.auth.service import hash_password, verify_password, create_access_token, decode_token
+from nifty_quant.auth.models import User, RefreshToken, ensure_demo_user, init_db, db
+from nifty_quant.auth.service import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    decode_token,
+    get_demo_credentials,
+)
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -180,4 +186,186 @@ class TestAuthAPI:
         resp = client.get("/login")
         assert resp.status_code == 200
         assert "Sign In" in resp.text
+        assert resp.headers.get("cache-control") == "no-store"
+
+
+class TestDemoCredentials:
+    def test_login_page_hides_demo_card_when_unconfigured(self, monkeypatch) -> None:
+        monkeypatch.delenv("DEMO_USER_EMAIL", raising=False)
+        monkeypatch.delenv("DEMO_USER_PASSWORD", raising=False)
+        monkeypatch.delenv("DEMO_USER_USERNAME", raising=False)
+
+        from nifty_quant.web.app import app
+
+        with TestClient(app) as c:
+            resp = c.get("/login")
+
+        assert resp.status_code == 200
+        assert resp.headers.get("cache-control") == "no-store"
+        assert 'id="fillDemoBtn"' not in resp.text
+        assert "demo-credentials-box" not in resp.text
+        assert "Demo Account" not in resp.text
+
+    def test_demo_credentials_seeded_and_displayed_on_login_page(self, monkeypatch) -> None:
+        monkeypatch.setenv("DEMO_USER_EMAIL", "demo@niftyquant.dev")
+        monkeypatch.setenv("DEMO_USER_PASSWORD", "DemoQuant2026!")
+        monkeypatch.setenv("DEMO_USER_USERNAME", "demo_trader")
+
+        from nifty_quant.web.app import app
+
+        with TestClient(app) as c:
+            page = c.get("/login")
+            assert page.status_code == 200
+            assert "Demo Account" in page.text
+            assert 'id="fillDemoBtn"' in page.text
+            assert 'data-demo-email="demo@niftyquant.dev"' in page.text
+            assert 'data-demo-password="DemoQuant2026!"' in page.text
+            assert "demo@niftyquant.dev" in page.text
+            assert "DemoQuant2026!" in page.text
+
+            login_resp = c.post(
+                "/auth/login",
+                json={
+                    "email": "demo@niftyquant.dev",
+                    "password": "DemoQuant2026!",
+                },
+            )
+            assert login_resp.status_code == 200
+            data = login_resp.json()
+            assert data["user"]["email"] == "demo@niftyquant.dev"
+            assert data["user"]["username"] == "demo_trader"
+
+            me_resp = c.get("/auth/me")
+            assert me_resp.status_code == 200
+            assert me_resp.json()["email"] == "demo@niftyquant.dev"
+
+    def test_demo_user_seeding_is_idempotent_and_syncs_rotated_password(self, monkeypatch) -> None:
+        monkeypatch.setenv("DEMO_USER_EMAIL", "demo@niftyquant.dev")
+        monkeypatch.setenv("DEMO_USER_PASSWORD", "InitialDemoPass1!")
+        monkeypatch.delenv("DEMO_USER_USERNAME", raising=False)
+
+        first = ensure_demo_user()
+        second = ensure_demo_user()
+        assert first is not None
+        assert second is not None
+        assert first.id == second.id
+        assert first.username == "demo"
+
+        monkeypatch.setenv("DEMO_USER_PASSWORD", "RotatedDemoPass2!")
+        updated = ensure_demo_user()
+        assert updated is not None
+        assert updated.id == first.id
+
+        from nifty_quant.web.app import app
+
+        with TestClient(app) as c:
+            old_resp = c.post(
+                "/auth/login",
+                json={"email": "demo@niftyquant.dev", "password": "InitialDemoPass1!"},
+            )
+            assert old_resp.status_code == 401
+
+            new_resp = c.post(
+                "/auth/login",
+                json={"email": "demo@niftyquant.dev", "password": "RotatedDemoPass2!"},
+            )
+            assert new_resp.status_code == 200
+
+    def test_invalid_demo_credentials_config_is_ignored(self, monkeypatch) -> None:
+        monkeypatch.setenv("DEMO_USER_EMAIL", "not-an-email")
+        monkeypatch.setenv("DEMO_USER_PASSWORD", "ValidPass123!")
+        assert get_demo_credentials() is None
+
+        monkeypatch.setenv("DEMO_USER_EMAIL", "demo@niftyquant.dev")
+        monkeypatch.setenv("DEMO_USER_PASSWORD", "short")
+        assert get_demo_credentials() is None
+
+        monkeypatch.setenv("DEMO_USER_PASSWORD", "ValidPass123!")
+        monkeypatch.setenv("DEMO_USER_USERNAME", "bad username!")
+        assert get_demo_credentials() is None
+
+        from nifty_quant.web.app import app
+
+        with TestClient(app) as c:
+            resp = c.get("/login")
+            assert resp.status_code == 200
+            assert 'id="fillDemoBtn"' not in resp.text
+            assert "demo-credentials-box" not in resp.text
+
+    def test_demo_credentials_html_escaped_on_login_page(self, monkeypatch) -> None:
+        monkeypatch.setenv("DEMO_USER_EMAIL", "demo@niftyquant.dev")
+        monkeypatch.setenv("DEMO_USER_PASSWORD", '<script>alert("x")</script>')
+        monkeypatch.delenv("DEMO_USER_USERNAME", raising=False)
+
+        from nifty_quant.web.app import app
+
+        with TestClient(app) as c:
+            resp = c.get("/login")
+
+        assert resp.status_code == 200
+        assert '<script>alert("x")</script>' not in resp.text
+        assert "&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;" in resp.text
+
+    def test_demo_seeding_handles_existing_username_collision(self, monkeypatch) -> None:
+        User.create(
+            email="existing@example.com",
+            username="demo",
+            hashed_password=hash_password("ExistingPass123!"),
+        )
+        monkeypatch.setenv("DEMO_USER_EMAIL", "demo@niftyquant.dev")
+        monkeypatch.setenv("DEMO_USER_PASSWORD", "DemoQuant2026!")
+        monkeypatch.delenv("DEMO_USER_USERNAME", raising=False)
+
+        seeded = ensure_demo_user()
+        assert seeded is not None
+        assert seeded.email == "demo@niftyquant.dev"
+        assert seeded.username.startswith("demo_")
+        assert verify_password("DemoQuant2026!", seeded.hashed_password)
+
+    def test_legacy_schema_without_defaults_supports_demo_seed_and_login(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        import sqlite3
+
+        legacy_db = tmp_path / "legacy_peewee.db"
+        with sqlite3.connect(legacy_db) as conn:
+            conn.execute(
+                'CREATE TABLE "users" ('
+                '"id" TEXT NOT NULL PRIMARY KEY, '
+                '"email" VARCHAR(255) NOT NULL UNIQUE, '
+                '"username" VARCHAR(100) NOT NULL UNIQUE, '
+                '"hashed_password" VARCHAR(255) NOT NULL, '
+                '"is_active" INTEGER NOT NULL, '
+                '"created_at" DATETIME NOT NULL)'
+            )
+            conn.execute(
+                'CREATE TABLE "refresh_tokens" ('
+                '"id" TEXT NOT NULL PRIMARY KEY, '
+                '"user_id" TEXT NOT NULL, '
+                '"token_hash" VARCHAR(64) NOT NULL UNIQUE, '
+                '"expires_at" DATETIME NOT NULL, '
+                '"revoked" INTEGER NOT NULL, '
+                '"created_at" DATETIME NOT NULL)'
+            )
+            conn.commit()
+
+        monkeypatch.setenv("DEMO_USER_EMAIL", "legacy-demo@niftyquant.dev")
+        monkeypatch.setenv("DEMO_USER_PASSWORD", "LegacyPass2026!")
+        monkeypatch.setenv("DEMO_USER_USERNAME", "legacy_demo")
+
+        init_db(str(legacy_db))
+
+        from nifty_quant.web.app import app
+
+        with TestClient(app) as c:
+            resp = c.post(
+                "/auth/login",
+                json={
+                    "email": "legacy-demo@niftyquant.dev",
+                    "password": "LegacyPass2026!",
+                },
+            )
+            assert resp.status_code == 200
+            assert resp.json()["user"]["email"] == "legacy-demo@niftyquant.dev"
+
 

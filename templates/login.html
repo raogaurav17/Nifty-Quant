@@ -51,6 +51,31 @@
       <button type="submit" class="primary-btn auth-submit-btn" id="registerSubmit">Create account</button>
     </form>
 
+    {% if demo_credentials %}
+    <section class="demo-credentials-box" aria-label="Demo account credentials">
+      <div class="demo-credentials-header">
+        <span class="demo-badge">Demo Account</span>
+        <button
+          type="button"
+          class="demo-fill-btn"
+          id="fillDemoBtn"
+          data-demo-email="{{ demo_credentials.email }}"
+          data-demo-password="{{ demo_credentials.password }}"
+        >Use demo credentials</button>
+      </div>
+      <dl class="demo-credentials-list">
+        <div>
+          <dt>Email</dt>
+          <dd id="demoEmailValue">{{ demo_credentials.email }}</dd>
+        </div>
+        <div>
+          <dt>Password</dt>
+          <dd id="demoPasswordValue">{{ demo_credentials.password }}</dd>
+        </div>
+      </dl>
+    </section>
+    {% endif %}
+
     <p class="auth-footer-text">
       For educational and research purposes only.
     </p>
@@ -58,6 +83,7 @@
 </div>
 
 <script>
+(() => {
   const loginTab = document.getElementById('loginTab');
   const registerTab = document.getElementById('registerTab');
   const loginForm = document.getElementById('loginForm');
@@ -121,6 +147,36 @@
     e.preventDefault();
     submitAuth('/auth/register', registerForm, document.getElementById('registerSubmit'));
   });
+
+  {% if demo_credentials %}
+  const fillDemoBtn = document.getElementById('fillDemoBtn');
+  if (fillDemoBtn) {
+    let resetTimer = null;
+    fillDemoBtn.addEventListener('click', () => {
+      switchTab('login');
+      const emailInput = loginForm.querySelector('input[name="email"]');
+      const passwordInput = loginForm.querySelector('input[name="password"]');
+      if (emailInput) {
+        emailInput.value = fillDemoBtn.dataset.demoEmail || '';
+      }
+      if (passwordInput) {
+        passwordInput.value = fillDemoBtn.dataset.demoPassword || '';
+      }
+      fillDemoBtn.textContent = 'Credentials filled';
+      if (resetTimer) {
+        clearTimeout(resetTimer);
+      }
+      resetTimer = setTimeout(() => {
+        fillDemoBtn.textContent = 'Use demo credentials';
+      }, 1500);
+      const submitBtn = document.getElementById('loginSubmit');
+      if (submitBtn) {
+        submitBtn.focus();
+      }
+    });
+  }
+  {% endif %}
+})();
 </script>
 {% endblock %}
 

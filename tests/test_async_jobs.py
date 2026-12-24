@@ -215,4 +215,14 @@ async def test_dashboard_renders_phase1_controls_and_security_headers():
         assert 'name="risk_free_rate"' in html
         assert 'name="forecast_horizon"' in html
         assert 'data-async-submit="true"' in html
+        assert 'rel="icon"' in html
+        assert html.count("(() => {") >= 2
+
+        ico_resp = await client.get("/favicon.ico", follow_redirects=False)
+        assert ico_resp.status_code == 307
+        assert ico_resp.headers["location"] == "/static/favicon.svg"
+
+        svg_resp = await client.get("/static/favicon.svg")
+        assert svg_resp.status_code == 200
+        assert "<svg" in svg_resp.text
 

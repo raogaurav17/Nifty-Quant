@@ -540,6 +540,80 @@ select.select-input:focus {
   line-height: 1.4;
 }
 
+.demo-credentials-box {
+  position: relative;
+  z-index: 1;
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid rgba(142, 216, 186, 0.25);
+  border-radius: 14px;
+  background: rgba(114, 214, 172, 0.06);
+}
+
+.demo-credentials-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.demo-badge {
+  color: #8ed8ba;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.demo-fill-btn {
+  border: 1px solid rgba(142, 216, 186, 0.35);
+  border-radius: 10px;
+  padding: 7px 12px;
+  color: #e1f8ed;
+  background: rgba(114, 214, 172, 0.12);
+  font: 500 0.78rem "Space Grotesk", sans-serif;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
+}
+
+.demo-fill-btn:hover {
+  background: rgba(114, 214, 172, 0.22);
+  border-color: rgba(142, 216, 186, 0.55);
+  transform: translateY(-1px);
+}
+
+.demo-fill-btn:active {
+  transform: translateY(0);
+}
+
+.demo-credentials-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.demo-credentials-list div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.82rem;
+}
+
+.demo-credentials-list dt {
+  color: var(--muted);
+}
+
+.demo-credentials-list dd {
+  margin: 0;
+  color: var(--text);
+  font-family: "IBM Plex Mono", monospace;
+  word-break: break-all;
+  text-align: right;
+}
+
 .auth-footer-text {
   position: relative;
   z-index: 1;
