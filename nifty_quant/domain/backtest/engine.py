@@ -1,18 +1,22 @@
-"""Strategy-agnostic backtesting engine."""
+"""Strategy-agnostic backtesting engine with drifting weights and data coverage audits."""
 
 from __future__ import annotations
 
 from datetime import date
+import logging
 from typing import Callable
 
+import numpy as np
 import pandas as pd
 
-from nifty_quant.domain.models import BacktestResult
+from nifty_quant.domain.models import BacktestResult, DataAudit
 from nifty_quant.domain.strategies.base import Strategy
 from nifty_quant.domain.strategies.momentum_12_1 import Momentum12_1Strategy
 from nifty_quant.interfaces.execution_model import ExecutionModel
 from nifty_quant.interfaces.price_repository import PriceRepository
 from nifty_quant.interfaces.universe_provider import UniverseProvider
+
+logger = logging.getLogger(__name__)
 
 
 class BacktestEngine:
@@ -24,11 +28,23 @@ class BacktestEngine:
         execution_model: ExecutionModel,
         strategy: Strategy | None = None,
         rebalance_every: int = 21,
+        execution_timing: str = "close",
+        max_ffill_days: int = 5,
+        rebalance_on_reconstitution: bool = True,
     ) -> None:
+        if execution_timing not in ("close", "next_open"):
+            raise ValueError(
+                f"execution_timing must be 'close' or 'next_open', got {execution_timing!r}"
+            )
+        if rebalance_every < 1:
+            raise ValueError(f"rebalance_every must be >= 1, got {rebalance_every}")
         self.price_repo = price_repo
         self.execution_model = execution_model
         self.strategy = strategy if strategy is not None else Momentum12_1Strategy()
         self.rebalance_every = rebalance_every
+        self.execution_timing = execution_timing
+        self.max_ffill_days = max_ffill_days
+        self.rebalance_on_reconstitution = rebalance_on_reconstitution
 
     def run(
         self,
@@ -37,26 +53,36 @@ class BacktestEngine:
         end_date: date | None,
         initial_capital: float,
         progress_callback: Callable[[float, str], None] | None = None,
+        eval_start_date: date | None = None,
     ) -> BacktestResult:
         """Run backtest simulation over historical data.
 
         Args:
             symbols: UniverseProvider defining the time-aware constituent universe.
-            start_date: Start date for the backtest period.
+            start_date: Start date for price fetching (may include pre-evaluation warmup).
             end_date: Optional end date for the backtest period.
             initial_capital: Starting portfolio value in currency units.
             progress_callback: Optional callback reporting progress (0.0 to 1.0) and status.
+            eval_start_date: Optional evaluation start date. When provided, data prior to
+                ``eval_start_date`` is used strictly for indicator warmup and excluded from
+                the returned equity curve, returns, trades, and metrics.
 
         Returns:
-            BacktestResult with equity curve, returns, weights, and trade history.
+            BacktestResult with equity curve, returns, drifted weights, trades, forecasts,
+            and DataAudit diagnostics.
         """
         universe_provider: UniverseProvider = symbols
+        requested_eval_start = eval_start_date if eval_start_date is not None else start_date
 
         if progress_callback:
             progress_callback(0.20, "Fetching historical market data...")
 
         query_symbols = universe_provider.get_all_symbols(
             start_date=start_date,
+            end_date=end_date,
+        )
+        eval_expected_symbols = universe_provider.get_all_symbols(
+            start_date=requested_eval_start,
             end_date=end_date,
         )
 
@@ -67,157 +93,482 @@ class BacktestEngine:
         )
 
         if progress_callback:
-            progress_callback(0.35, "Aligning price matrix and filtering coverage...")
+            progress_callback(0.35, "Aligning price matrix and running data audit...")
 
-        prices = self._align_prices(price_data, is_dynamic=universe_provider.is_dynamic)
-        if universe_provider.is_dynamic:
-            daily_returns = prices.pct_change().dropna(how="all")
+        prices, adj_opens, dropped_symbols, stale_price_fills = self._align_market_data(
+            price_data=price_data,
+        )
+
+        audit_warnings: list[str] = []
+        timeline_earliest = universe_provider.earliest_verified_date
+        pre_timeline_warning = bool(
+            timeline_earliest is not None and requested_eval_start < timeline_earliest
+        )
+        if pre_timeline_warning:
+            msg = (
+                f"Requested start date ({requested_eval_start}) precedes the earliest verified "
+                f"index reconstitution ({timeline_earliest}); pre-{timeline_earliest} constituents "
+                "are projected backward and may contain survivorship bias."
+            )
+            audit_warnings.append(msg)
+            logger.warning(msg)
+
+        loaded_symbols = sorted(prices.columns.tolist())
+        missing_symbols = sorted(s for s in eval_expected_symbols if s not in price_data or price_data[s].empty)
+        if missing_symbols:
+            preview = ", ".join(missing_symbols[:8])
+            suffix = f" (+{len(missing_symbols) - 8} more)" if len(missing_symbols) > 8 else ""
+            msg = (
+                f"{len(missing_symbols)} expected constituent(s) returned no market data "
+                f"and were excluded: {preview}{suffix}."
+            )
+            audit_warnings.append(msg)
+            logger.warning(msg)
+
+        effective_timing = self.execution_timing
+        if effective_timing == "next_open" and adj_opens.empty:
+            msg = (
+                "execution_timing='next_open' requested, but OHLC open prices are unavailable "
+                "from the data source; falling back to close execution."
+            )
+            audit_warnings.append(msg)
+            logger.warning(msg)
+            effective_timing = "close"
+
+        if prices.empty:
+            empty_audit = DataAudit(
+                requested_start=requested_eval_start,
+                effective_eval_start=None,
+                effective_eval_end=None,
+                timeline_earliest_date=timeline_earliest,
+                pre_timeline_warning=pre_timeline_warning,
+                expected_symbols=tuple(eval_expected_symbols),
+                loaded_symbols=(),
+                missing_symbols=tuple(missing_symbols),
+                dropped_symbols=tuple(dropped_symbols),
+                stale_price_fills=stale_price_fills,
+                execution_timing=effective_timing,
+                warnings=tuple(audit_warnings),
+            )
+            return BacktestResult(
+                equity_curve=pd.Series(dtype=float),
+                returns=pd.Series(dtype=float),
+                weights={},
+                trades=pd.DataFrame(columns=["turnover"]),
+                forecasts={},
+                data_audit=empty_audit,
+            )
+
+        # Preserve NaN for non-trading / post-delisting periods instead of fabricating 0.0% returns
+        daily_returns = prices.pct_change(fill_method=None).dropna(how="all")
+        if eval_start_date is not None:
+            eval_dates = daily_returns.index[daily_returns.index.date >= eval_start_date]
         else:
-            daily_returns = prices.pct_change().dropna()
+            eval_dates = daily_returns.index
+
+        if len(eval_dates) == 0:
+            empty_audit = DataAudit(
+                requested_start=requested_eval_start,
+                effective_eval_start=None,
+                effective_eval_end=None,
+                timeline_earliest_date=timeline_earliest,
+                pre_timeline_warning=pre_timeline_warning,
+                expected_symbols=tuple(eval_expected_symbols),
+                loaded_symbols=tuple(loaded_symbols),
+                missing_symbols=tuple(missing_symbols),
+                dropped_symbols=tuple(dropped_symbols),
+                stale_price_fills=stale_price_fills,
+                execution_timing=effective_timing,
+                warnings=tuple(audit_warnings),
+            )
+            return BacktestResult(
+                equity_curve=pd.Series(dtype=float),
+                returns=pd.Series(dtype=float),
+                weights={},
+                trades=pd.DataFrame(columns=["turnover"]),
+                forecasts={},
+                data_audit=empty_audit,
+            )
 
         if progress_callback:
-            progress_callback(0.45, "Calculating strategy signals & allocations...")
+            progress_callback(0.45, "Simulating strategy rebalances and portfolio drift...")
 
-        weights = self._build_weights(
+        equity_curve, net_returns, weights_df, turnover_series = self._simulate_portfolio(
             prices=prices,
+            adj_opens=adj_opens,
             daily_returns=daily_returns,
+            eval_dates=eval_dates,
             universe=universe_provider,
+            initial_capital=initial_capital,
+            effective_timing=effective_timing,
             progress_callback=progress_callback,
         )
 
         if progress_callback:
-            progress_callback(0.80, "Applying trade costs and calculating portfolio equity...")
+            progress_callback(0.85, "Computing latest cross-sectional strategy signals...")
 
-        # Apply weights from yesterday to today's return
-        portfolio_returns = (weights.shift(1) * daily_returns).sum(axis=1)
-
-        turnover = weights.diff().abs().sum(axis=1).fillna(0.0)
-        costs = pd.Series(0.0, index=portfolio_returns.index)
-
-        for dt in costs.index:
-            absolute_cost = self.execution_model.apply_costs(
-                notional=initial_capital,
-                turnover=float(turnover.loc[dt]),
-            )
-            costs.loc[dt] = absolute_cost / initial_capital
-
-        net_returns = portfolio_returns - costs
-        equity_curve = (1 + net_returns).cumprod() * initial_capital
-        trades = turnover.to_frame(name="turnover")
-        latest_weights = weights.iloc[-1]
-        latest_symbols = latest_weights[latest_weights > 0].index.tolist()
+        # Compute latest signals across ALL active eligible constituents (not just held names)
+        last_dt = eval_dates[-1]
+        active_last = universe_provider.get_constituents(last_dt)
+        eligible_last = [
+            s for s in active_last
+            if s in prices.columns and pd.notna(prices.loc[last_dt, s])
+        ]
         latest_forecasts = (
             self.strategy.compute_signals(
-                prices=prices.loc[:, latest_symbols],
-                daily_returns=daily_returns.loc[:, latest_symbols],
-                as_of=daily_returns.index[-1],
+                prices=prices.loc[:last_dt, eligible_last],
+                daily_returns=daily_returns.loc[:last_dt, eligible_last],
+                as_of=last_dt,
             )
-            if latest_symbols
+            if eligible_last
             else {}
         )
 
         if progress_callback:
-            progress_callback(0.90, "Finalizing backtest metrics...")
+            progress_callback(0.92, "Finalizing backtest metrics and data audit...")
 
+        data_audit = DataAudit(
+            requested_start=requested_eval_start,
+            effective_eval_start=eval_dates[0].date(),
+            effective_eval_end=eval_dates[-1].date(),
+            timeline_earliest_date=timeline_earliest,
+            pre_timeline_warning=pre_timeline_warning,
+            expected_symbols=tuple(eval_expected_symbols),
+            loaded_symbols=tuple(loaded_symbols),
+            missing_symbols=tuple(missing_symbols),
+            dropped_symbols=tuple(dropped_symbols),
+            stale_price_fills=stale_price_fills,
+            execution_timing=effective_timing,
+            warnings=tuple(audit_warnings),
+        )
+
+        trades = turnover_series.to_frame(name="turnover")
         return BacktestResult(
             equity_curve=equity_curve,
             returns=net_returns,
-            weights={dt: weights.loc[dt] for dt in weights.index},
+            weights={dt: weights_df.loc[dt] for dt in weights_df.index},
             trades=trades,
             forecasts=latest_forecasts,
+            data_audit=data_audit,
         )
 
-    def _build_weights(
+    def _compute_target_for_date(
         self,
         prices: pd.DataFrame,
         daily_returns: pd.DataFrame,
         universe: UniverseProvider,
+        sig_dt: pd.Timestamp,
+        columns: pd.Index,
+    ) -> np.ndarray:
+        """Invoke strategy strictly point-in-time on active eligible constituents."""
+        active_symbols = universe.get_constituents(sig_dt)
+        eligible_symbols = [
+            s for s in active_symbols
+            if s in prices.columns and pd.notna(prices.loc[sig_dt, s])
+        ]
+        if not eligible_symbols:
+            logger.warning(
+                "No eligible constituents with valid prices on %s; holding 100%% cash.",
+                sig_dt.date() if hasattr(sig_dt, "date") else sig_dt,
+            )
+            return np.zeros(len(columns), dtype=float)
+
+        prices_sub = prices.loc[:sig_dt, eligible_symbols]
+        returns_sub = daily_returns.loc[:sig_dt, eligible_symbols]
+
+        w = self.strategy.select_and_weight(
+            prices=prices_sub,
+            daily_returns=returns_sub,
+            as_of=sig_dt,
+        )
+        aligned = w.reindex(columns, fill_value=0.0).fillna(0.0).clip(lower=0.0)
+        return aligned.to_numpy(dtype=float)
+
+    def _simulate_portfolio(
+        self,
+        prices: pd.DataFrame,
+        adj_opens: pd.DataFrame,
+        daily_returns: pd.DataFrame,
+        eval_dates: pd.DatetimeIndex,
+        universe: UniverseProvider,
+        initial_capital: float,
+        effective_timing: str,
         progress_callback: Callable[[float, str], None] | None = None,
-    ) -> pd.DataFrame:
-        """Schedule rebalances and compute periodic weight allocations."""
-        all_dates = daily_returns.index
+    ) -> tuple[pd.Series, pd.Series, pd.DataFrame, pd.Series]:
+        """Run day-by-day share-drifting portfolio simulation with realistic turnover and costs."""
+        columns = prices.columns
+        n_assets = len(columns)
+        n_days = len(eval_dates)
         min_history = self.strategy.min_history_days
+        price_index = prices.index
 
-        rebalance_dates: list[pd.Timestamp] = []
-        for i, dt in enumerate(all_dates):
-            price_loc = prices.index.get_loc(dt)
-            if price_loc < min_history:
+        col_to_idx = {col: idx for idx, col in enumerate(columns)}
+
+        # Pre-check whether ANY date in eval_dates satisfies min_history_days
+        def _signal_date_for(dt: pd.Timestamp) -> tuple[pd.Timestamp | None, int]:
+            p_loc = int(price_index.get_loc(dt))
+            if effective_timing == "next_open":
+                if p_loc <= 0:
+                    return None, -1
+                return price_index[p_loc - 1], p_loc - 1
+            return dt, p_loc
+
+        has_any_valid_signal_date = any(
+            _signal_date_for(dt)[1] >= min_history for dt in eval_dates
+        )
+
+        # Precompute total expected scheduled rebalances for smooth progress reporting
+        estimated_rebalances = max(1, (n_days + self.rebalance_every - 1) // self.rebalance_every)
+        rebalances_done = 0
+
+        equity_vals = np.empty(n_days, dtype=float)
+        net_ret_vals = np.empty(n_days, dtype=float)
+        turnover_vals = np.zeros(n_days, dtype=float)
+        weights_mat = np.zeros((n_days, n_assets), dtype=float)
+
+        equity = float(initial_capital)
+        current_weights = np.zeros(n_assets, dtype=float)
+        last_scheduled_idx: int | None = None
+
+        for i, dt in enumerate(eval_dates):
+            sig_dt, sig_loc = _signal_date_for(dt)
+
+            # Determine whether today triggers a scheduled rebalance or reconstitution exit
+            scheduled_rebalance = False
+            reconstitution_exit = False
+
+            if has_any_valid_signal_date:
+                if sig_dt is not None and sig_loc >= min_history:
+                    if last_scheduled_idx is None:
+                        scheduled_rebalance = True
+                    elif (i - last_scheduled_idx) >= self.rebalance_every:
+                        scheduled_rebalance = True
+            else:
+                # Short-window fallback (e.g. unit tests with fewer bars than min_history_days):
+                # enter equal weight across active constituents on day 0 and keep drift + exit checks.
+                if i == 0:
+                    scheduled_rebalance = True
+
+            if (
+                not scheduled_rebalance
+                and self.rebalance_on_reconstitution
+                and universe.is_dynamic
+                and sig_dt is not None
+                and np.any(current_weights > 1e-12)
+            ):
+                active_set = set(universe.get_constituents(sig_dt))
+                for col, idx in col_to_idx.items():
+                    if current_weights[idx] > 1e-12 and col not in active_set:
+                        reconstitution_exit = True
+                        break
+
+            # Resolve target weights if rebalancing
+            target_w: np.ndarray | None = None
+            if scheduled_rebalance or reconstitution_exit:
+                if has_any_valid_signal_date and sig_dt is not None and sig_loc >= min_history:
+                    target_w = self._compute_target_for_date(
+                        prices=prices,
+                        daily_returns=daily_returns,
+                        universe=universe,
+                        sig_dt=sig_dt,
+                        columns=columns,
+                    )
+                    if scheduled_rebalance:
+                        last_scheduled_idx = i
+                elif not has_any_valid_signal_date:
+                    ref_dt = sig_dt if sig_dt is not None else dt
+                    active_syms = [
+                        s for s in universe.get_constituents(ref_dt)
+                        if s in prices.columns and pd.notna(prices.loc[ref_dt, s])
+                    ]
+                    target_w = np.zeros(n_assets, dtype=float)
+                    if active_syms:
+                        eq_w = 1.0 / len(active_syms)
+                        for sym in active_syms:
+                            target_w[col_to_idx[sym]] = eq_w
+                    if scheduled_rebalance:
+                        last_scheduled_idx = i
+
+                if target_w is not None and progress_callback:
+                    rebalances_done += 1
+                    pct = 0.45 + 0.35 * min(rebalances_done / max(estimated_rebalances, rebalances_done), 1.0)
+                    date_str = dt.strftime("%Y-%m-%d") if hasattr(dt, "strftime") else str(dt)
+                    progress_callback(pct, f"Rebalancing strategy ({rebalances_done}) - {date_str}")
+
+            raw_ret = daily_returns.loc[dt].reindex(columns).to_numpy(dtype=float)
+            delisted_held_mask = (current_weights > 1e-12) & (~np.isfinite(raw_ret))
+            clean_ret = np.where(np.isfinite(raw_ret), raw_ret, 0.0)
+
+            if effective_timing == "next_open":
+                p_loc = int(price_index.get_loc(dt))
+                prev_dt = price_index[p_loc - 1] if p_loc > 0 else None
+
+                if prev_dt is not None and dt in adj_opens.index:
+                    prev_close = prices.loc[prev_dt].reindex(columns).to_numpy(dtype=float)
+                    today_open = adj_opens.loc[dt].reindex(columns).to_numpy(dtype=float)
+                    today_close = prices.loc[dt].reindex(columns).to_numpy(dtype=float)
+
+                    valid_open = (
+                        np.isfinite(prev_close) & (prev_close > 0.0)
+                        & np.isfinite(today_open) & (today_open > 0.0)
+                        & np.isfinite(today_close) & (today_close > 0.0)
+                    )
+                    r_overnight = np.where(valid_open, (today_open / prev_close) - 1.0, 0.0)
+                    r_intraday = np.where(valid_open, (today_close / today_open) - 1.0, clean_ret)
+                else:
+                    r_overnight = np.zeros(n_assets, dtype=float)
+                    r_intraday = clean_ret
+
+                # 1. Overnight return on prior weights (close[t-1] -> open[t])
+                ov_ret = float(np.dot(current_weights, r_overnight))
+                open_equity = equity * (1.0 + ov_ret)
+                if (1.0 + ov_ret) > 0.0:
+                    open_weights = current_weights * (1.0 + r_overnight) / (1.0 + ov_ret)
+                else:
+                    open_weights = np.zeros(n_assets, dtype=float)
+
+                # 2. Execute rebalance (or forced delisting liquidation) at open[t]
+                if target_w is None and np.any(delisted_held_mask):
+                    target_w = open_weights.copy()
+                    target_w[delisted_held_mask] = 0.0
+
+                if target_w is not None:
+                    day_turnover = float(np.abs(target_w - open_weights).sum())
+                    cost_amt = (
+                        float(self.execution_model.apply_costs(notional=open_equity, turnover=day_turnover))
+                        if open_equity > 0.0
+                        else 0.0
+                    )
+                    cost_amt = min(max(cost_amt, 0.0), max(open_equity, 0.0))
+                    post_trade_equity = open_equity - cost_amt
+                    active_weights = target_w.copy()
+                else:
+                    day_turnover = 0.0
+                    post_trade_equity = open_equity
+                    active_weights = open_weights
+
+                # 3. Intraday return on new weights (open[t] -> close[t])
+                intra_ret = float(np.dot(active_weights, r_intraday))
+                post_equity = post_trade_equity * (1.0 + intra_ret)
+                if (1.0 + intra_ret) > 0.0:
+                    end_weights = active_weights * (1.0 + r_intraday) / (1.0 + intra_ret)
+                else:
+                    end_weights = np.zeros(n_assets, dtype=float)
+            else:
+                # Standard close-of-day execution:
+                # 1. Mark-to-market prior weights on day t's return
+                gross_ret = float(np.dot(current_weights, clean_ret))
+                pre_equity = equity * (1.0 + gross_ret)
+                if (1.0 + gross_ret) > 0.0:
+                    drifted_weights = current_weights * (1.0 + clean_ret) / (1.0 + gross_ret)
+                else:
+                    drifted_weights = np.zeros(n_assets, dtype=float)
+
+                # 2. Execute rebalance (or forced delisting liquidation) at close[t]
+                if target_w is None and np.any(delisted_held_mask):
+                    target_w = drifted_weights.copy()
+                    target_w[delisted_held_mask] = 0.0
+
+                if target_w is not None:
+                    day_turnover = float(np.abs(target_w - drifted_weights).sum())
+                    cost_amt = (
+                        float(self.execution_model.apply_costs(notional=pre_equity, turnover=day_turnover))
+                        if pre_equity > 0.0
+                        else 0.0
+                    )
+                    cost_amt = min(max(cost_amt, 0.0), max(pre_equity, 0.0))
+                    post_equity = pre_equity - cost_amt
+                    end_weights = target_w.copy()
+                else:
+                    day_turnover = 0.0
+                    post_equity = pre_equity
+                    end_weights = drifted_weights
+
+            net_ret = (post_equity / equity) - 1.0 if equity > 0.0 else 0.0
+            equity = post_equity
+            current_weights = end_weights
+
+            equity_vals[i] = equity
+            net_ret_vals[i] = net_ret
+            turnover_vals[i] = day_turnover
+            weights_mat[i, :] = current_weights
+
+        equity_curve = pd.Series(equity_vals, index=eval_dates, dtype=float)
+        net_returns = pd.Series(net_ret_vals, index=eval_dates, dtype=float)
+        turnover_series = pd.Series(turnover_vals, index=eval_dates, dtype=float)
+        weights_df = pd.DataFrame(weights_mat, index=eval_dates, columns=columns)
+
+        return equity_curve, net_returns, weights_df, turnover_series
+
+    def _align_market_data(
+        self,
+        price_data: dict[str, pd.DataFrame],
+    ) -> tuple[pd.DataFrame, pd.DataFrame, list[str], int]:
+        """Align adjusted close and optional adjusted open prices without post-delisting ffill."""
+        adj_close_series: list[pd.Series] = []
+        adj_open_series: list[pd.Series] = []
+        dropped_symbols: list[str] = []
+
+        for symbol, df in price_data.items():
+            if df.empty or "adj_close" not in df.columns:
+                dropped_symbols.append(symbol)
                 continue
-            if not rebalance_dates:
-                rebalance_dates.append(dt)
-            elif (i - all_dates.get_loc(rebalance_dates[-1])) >= self.rebalance_every:
-                rebalance_dates.append(dt)
 
-        sparse_weights: dict[pd.Timestamp, pd.Series] = {}
-        total_rebalances = len(rebalance_dates)
-        for idx, dt in enumerate(rebalance_dates):
-            active_symbols = universe.get_constituents(dt)
-            eligible_symbols = [s for s in active_symbols if s in prices.columns]
-            if not eligible_symbols:
-                eligible_symbols = list(prices.columns)
+            clean = df.sort_index()
+            clean = clean[~clean.index.duplicated(keep="last")]
+            adj_close = pd.to_numeric(clean["adj_close"], errors="coerce").where(lambda s: s > 0.0)
+            if adj_close.dropna().empty:
+                dropped_symbols.append(symbol)
+                continue
 
-            prices_sub = prices.loc[:, eligible_symbols]
-            returns_sub = daily_returns.loc[:, eligible_symbols]
+            adj_close_series.append(adj_close.rename(symbol))
 
-            w = self.strategy.select_and_weight(
-                prices=prices_sub,
-                daily_returns=returns_sub,
-                as_of=dt,
-            )
-            sparse_weights[dt] = w
-            if progress_callback and total_rebalances > 0:
-                pct = 0.45 + 0.30 * ((idx + 1) / total_rebalances)
-                date_str = dt.strftime("%Y-%m-%d") if hasattr(dt, "strftime") else str(dt)
-                progress_callback(pct, f"Rebalancing strategy ({idx + 1}/{total_rebalances}) - {date_str}")
+            if "open" in clean.columns and "close" in clean.columns:
+                raw_open = pd.to_numeric(clean["open"], errors="coerce").where(lambda s: s > 0.0)
+                raw_close = pd.to_numeric(clean["close"], errors="coerce").where(lambda s: s > 0.0)
+                adj_factor = adj_close / raw_close
+                adj_open = (raw_open * adj_factor).where(lambda s: s > 0.0)
+                if not adj_open.dropna().empty:
+                    adj_open_series.append(adj_open.rename(symbol))
 
-        if not sparse_weights:
-            n = daily_returns.shape[1]
-            return pd.DataFrame(
-                1.0 / n,
-                index=daily_returns.index,
-                columns=daily_returns.columns,
-            )
+        if not adj_close_series:
+            return pd.DataFrame(), pd.DataFrame(), sorted(dropped_symbols), 0
 
-        weight_df = pd.DataFrame(sparse_weights).T
-        weight_df = weight_df.reindex(columns=prices.columns).fillna(0.0)
-        weight_df = weight_df.reindex(all_dates)
-        weight_df = weight_df.ffill()
-        weight_df = weight_df.fillna(0.0)
+        prices = pd.concat(adj_close_series, axis=1).sort_index()
+        prices = prices.dropna(axis=1, how="all").dropna(how="all")
 
-        return weight_df
+        # Forward-fill ONLY short interior gaps between each symbol's first and last real bar.
+        # Never forward-fill past a symbol's last valid trading date (prevents ghost delistings).
+        stale_fills = 0
+        if self.max_ffill_days > 0:
+            for col in prices.columns:
+                s = prices[col]
+                first_valid = s.first_valid_index()
+                last_valid = s.last_valid_index()
+                if first_valid is None or last_valid is None:
+                    continue
+                interior = s.loc[first_valid:last_valid]
+                missing_before = int(interior.isna().sum())
+                if missing_before > 0:
+                    filled = interior.ffill(limit=self.max_ffill_days)
+                    missing_after = int(filled.isna().sum())
+                    stale_fills += missing_before - missing_after
+                    prices.loc[first_valid:last_valid, col] = filled
+
+        if adj_open_series:
+            adj_opens = pd.concat(adj_open_series, axis=1).sort_index()
+            adj_opens = adj_opens.reindex(index=prices.index, columns=prices.columns)
+        else:
+            adj_opens = pd.DataFrame()
+
+        return prices, adj_opens, sorted(dropped_symbols), stale_fills
 
     def _align_prices(
         self,
         price_data: dict[str, pd.DataFrame],
         is_dynamic: bool = False,
     ) -> pd.DataFrame:
-        """Extract and align adjusted close prices into a single continuous DataFrame."""
-        aligned = [df["adj_close"].rename(symbol) for symbol, df in price_data.items() if "adj_close" in df.columns]
-        if not aligned:
-            return pd.DataFrame()
-
-        df = pd.concat(aligned, axis=1)
-
-        if is_dynamic:
-            # Require at least min_history_days observations, but never more than
-            # 50% of total available rows so short backtest windows (e.g. tests)
-            # don't drop all columns.
-            strategy_min = getattr(self.strategy, "min_history_days", 20)
-            min_req = max(1, min(strategy_min, len(df) // 2))
-            df = df.dropna(axis=1, thresh=min_req)
-            # Forward-fill price gaps
-            df = df.ffill()
-            # Drop dates where all symbols are NaN
-            df = df.dropna(how="all")
-        else:
-            # Drop symbols missing >5% data
-            min_obs = int(len(df) * 0.95)
-            df = df.dropna(axis=1, thresh=min_obs)
-            # Forward-fill gaps
-            df = df.ffill()
-            # Drop dates with low coverage
-            top_k = getattr(self.strategy, "top_k", 10)
-            min_required_symbols = min(top_k, len(df.columns))
-            df = df.dropna(thresh=min_required_symbols)
-
-        return df
+        """Backward-compatible wrapper returning aligned adjusted-close prices."""
+        del is_dynamic
+        prices, _, _, _ = self._align_market_data(price_data)
+        return prices

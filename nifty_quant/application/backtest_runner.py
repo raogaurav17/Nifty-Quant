@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
+import os
 from pathlib import Path
+import threading
 from typing import Any, Callable
 
-from dateutil.relativedelta import relativedelta
 from omegaconf import DictConfig, OmegaConf
 import pandas as pd
 
 from nifty_quant.domain.backtest.engine import BacktestEngine
 from nifty_quant.domain.metrics import PerformanceMetrics, calculate_metrics
-from nifty_quant.domain.models import BacktestResult
+from nifty_quant.domain.models import BacktestResult, DataAudit
 from nifty_quant.domain.strategies.base import Strategy
 from nifty_quant.domain.strategies.registry import build_strategy
 from nifty_quant.domain.universe.factory import build_universe
@@ -21,6 +22,8 @@ from nifty_quant.infrastructure.data.cached_price_repository import CachedPriceR
 from nifty_quant.infrastructure.data.yahoo_price_repository import YahooPriceRepository
 from nifty_quant.infrastructure.execution.india_equities import IndiaEquitiesExecutionModel
 from nifty_quant.interfaces.universe_provider import UniverseProvider
+
+_HYDRA_LOCK = threading.RLock()
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,7 @@ class BacktestSnapshot:
     forecasts: dict[str, float]
     strategy: Strategy | None = None
     universe: UniverseProvider | None = None
+    data_audit: DataAudit | None = None
 
 
 def _parse_date(value: str | None) -> date | None:
@@ -53,16 +57,17 @@ def _parse_date(value: str | None) -> date | None:
 
 
 def load_config(overrides: list[str] | None = None) -> DictConfig:
-    """Load and compose the Hydra configuration programmatically."""
+    """Load and compose the Hydra configuration programmatically (thread-safe)."""
     from hydra import compose, initialize_config_dir
     from hydra.core.global_hydra import GlobalHydra
 
     config_dir = str(Path(__file__).resolve().parents[2] / "conf")
 
-    GlobalHydra.instance().clear()
-    with initialize_config_dir(config_dir=config_dir, version_base=None):
-        cfg = compose(config_name="config", overrides=overrides or [])
-    return cfg
+    with _HYDRA_LOCK:
+        GlobalHydra.instance().clear()
+        with initialize_config_dir(config_dir=config_dir, version_base=None):
+            cfg = compose(config_name="config", overrides=overrides or [])
+        return cfg
 
 
 def _build_chart_path(equity_curve: pd.Series) -> tuple[str, float, float]:
@@ -186,11 +191,14 @@ def build_backtest_snapshot(
 
     backtest_cfg = config.get("backtest", {})
     rebalance_every = int(backtest_cfg.get("rebalance_every", 21))
+    execution_timing = str(backtest_cfg.get("execution_timing", "close"))
 
     raw_price_repo = YahooPriceRepository()
     use_cache = bool(data_cfg.get("use_cache", True))
     if use_cache:
         cache_dir = str(data_cfg.get("cache_dir", "data/cache"))
+        if os.environ.get("VERCEL") and not Path(cache_dir).is_absolute():
+            cache_dir = "/tmp/cache_data"
         force_refresh = bool(data_cfg.get("force_refresh", False))
         price_repo = CachedPriceRepository(
             upstream=raw_price_repo,
@@ -205,6 +213,7 @@ def build_backtest_snapshot(
         execution_model=execution_model,
         strategy=strategy,
         rebalance_every=rebalance_every,
+        execution_timing=execution_timing,
     )
 
     start_date = _parse_date(backtest_cfg["start_date"])
@@ -216,8 +225,17 @@ def build_backtest_snapshot(
         raise ValueError(f"Start date ({start_date}) cannot be in the future. Today is {today}.")
 
     end_date = _parse_date(backtest_cfg.get("end_date"))
+    if end_date is not None and end_date < start_date:
+        raise ValueError(f"End date ({end_date}) cannot precede start date ({start_date}).")
+
     initial_capital = float(backtest_cfg["initial_capital"])
-    fetch_start = start_date - relativedelta(months=14)
+    if initial_capital <= 0.0:
+        raise ValueError(f"Initial capital must be positive, got {initial_capital}.")
+
+    # Dynamically size warmup lookback from the strategy's required trading history
+    # (~1.65 calendar days per trading day + buffer for market holidays).
+    warmup_calendar_days = max(60, int(strategy.min_history_days * 1.65) + 45)
+    fetch_start = start_date - timedelta(days=warmup_calendar_days)
 
     fetch_symbols = universe.get_all_symbols(start_date=fetch_start, end_date=end_date)
     if not fetch_symbols:
@@ -229,12 +247,29 @@ def build_backtest_snapshot(
         end_date=end_date,
         initial_capital=initial_capital,
         progress_callback=progress_callback,
+        eval_start_date=start_date,
     )
 
     if result.equity_curve.empty:
         raise RuntimeError("Backtest produced no output. Check symbols/date range/data source.")
 
-    metrics = calculate_metrics(returns=result.returns, equity_curve=result.equity_curve)
+    metrics_cfg = config.get("metrics") or {}
+    risk_free_rate = float(metrics_cfg.get("risk_free_rate", 0.065))
+    annualization_factor = int(metrics_cfg.get("annualization_factor", 252))
+
+    turnover_series = (
+        result.trades["turnover"]
+        if not result.trades.empty and "turnover" in result.trades.columns
+        else None
+    )
+    metrics = calculate_metrics(
+        returns=result.returns,
+        equity_curve=result.equity_curve,
+        risk_free_rate=risk_free_rate,
+        annualization_factor=annualization_factor,
+        initial_capital=initial_capital,
+        turnover=turnover_series,
+    )
     chart_path, chart_min, chart_max = _build_chart_path(result.equity_curve)
 
     return BacktestSnapshot(
@@ -254,4 +289,5 @@ def build_backtest_snapshot(
         forecasts=result.forecasts,
         strategy=strategy,
         universe=universe,
+        data_audit=result.data_audit,
     )

@@ -68,6 +68,13 @@ class DynamicUniverseProvider(UniverseProvider):
     def is_dynamic(self) -> bool:
         return True
 
+    @property
+    def earliest_verified_date(self) -> date:
+        """Earliest reconstitution effective date (or baseline date if no events)."""
+        if self._events:
+            return _normalize_date(self._events[0]["effective_date"])
+        return self._baseline_date
+
     def _build_intervals(self) -> None:
         """Pre-compute the constituent set for every historical interval."""
         # Start backward from baseline constituents

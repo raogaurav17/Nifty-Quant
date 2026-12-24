@@ -24,6 +24,11 @@ class UniverseProvider(ABC):
         """Whether constituent membership varies over time."""
         raise NotImplementedError
 
+    @property
+    def earliest_verified_date(self) -> date | None:
+        """Earliest date for which historical constituent membership is verified."""
+        return None
+
     @abstractmethod
     def get_constituents(self, as_of: date | pd.Timestamp) -> list[str]:
         """Return the active universe constituent symbols as of a given date.
