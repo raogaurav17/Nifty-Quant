@@ -615,7 +615,7 @@ uv run python benchmark_fit_time.py
 | `hydra-core` | Config management |
 | `omegaconf` | Config object model |
 | `fastapi` / `uvicorn` | Web dashboard & REST/WebSocket server |
-| `httpx` | Async HTTP client for API testing |
+| `httpx2` | Async HTTP client for API testing |
 | `curl_cffi` | NSE scraper (Chrome TLS impersonation) |
 
 ---
