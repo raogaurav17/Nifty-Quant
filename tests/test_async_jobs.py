@@ -117,20 +117,50 @@ async def test_web_api_endpoints():
         token = reg_resp.json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
 
-        # Authenticated run succeeds
+        # Invalid strategy / execution_timing / bounds must be rejected with 422
+        bad_strat = await client.post("/api/backtest/run", json={"strategy": "invalid_strat"}, headers=headers)
+        assert bad_strat.status_code == 422
+
+        bad_timing = await client.post("/api/backtest/run", json={"execution_timing": "bad_mode"}, headers=headers)
+        assert bad_timing.status_code == 422
+
+        bad_date = await client.post("/api/backtest/run", json={"start_date": "not-a-date"}, headers=headers)
+        assert bad_date.status_code == 422
+
+        # Authenticated run with Phase 1 parameters succeeds
+        payload.update({
+            "rebalance_every": "10",
+            "execution_timing": "close",
+            "risk_free_rate": "0.065",
+        })
         response = await client.post("/api/backtest/run", json=payload, headers=headers)
         assert response.status_code == 200
+        assert response.headers.get("x-content-type-options") == "nosniff"
+        assert response.headers.get("x-frame-options") == "SAMEORIGIN"
         data = response.json()
         assert "job_id" in data
         assert data["status"] in ("QUEUED", "RUNNING", "COMPLETED")
 
         job_id = data["job_id"]
 
-        # Test GET /api/backtest/jobs/{job_id}
-        status_response = await client.get(f"/api/backtest/jobs/{job_id}")
-        assert status_response.status_code == 200
-        status_data = status_response.json()
+        # Wait briefly for completion so mocked prices remain active and verify audit payload
+        deadline = time.time() + 5.0
+        status_data = {}
+        while time.time() < deadline:
+            status_response = await client.get(f"/api/backtest/jobs/{job_id}")
+            assert status_response.status_code == 200
+            status_data = status_response.json()
+            if status_data["status"] in ("COMPLETED", "FAILED"):
+                break
+            time.sleep(0.05)
+
         assert status_data["job_id"] == job_id
+        assert status_data["status"] == "COMPLETED"
+        snap = status_data["snapshot"]
+        assert snap["metrics"]["risk_free_rate"] == pytest.approx(0.065)
+        assert "annualized_turnover" in snap["metrics"]
+        assert snap["data_audit"] is not None
+        assert snap["data_audit"]["execution_timing"] == "close"
 
 
 @pytest.mark.anyio

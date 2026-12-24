@@ -43,6 +43,9 @@
 
     if (form) {
       form.addEventListener('submit', function(e) {
+        if (e.defaultPrevented || form.dataset.asyncSubmit === 'true') {
+          return;
+        }
         const runInput = form.querySelector('input[name="run"]');
         if (runInput && runInput.value === '1') {
           loaderOverlay.classList.add('active');

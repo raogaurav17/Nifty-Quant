@@ -171,12 +171,32 @@ class JobManager:
 
         if job.snapshot is not None:
             snapshot = job.snapshot
+            audit = snapshot.data_audit
+            audit_payload = (
+                {
+                    "requested_start": str(audit.requested_start),
+                    "effective_eval_start": str(audit.effective_eval_start) if audit.effective_eval_start else None,
+                    "effective_eval_end": str(audit.effective_eval_end) if audit.effective_eval_end else None,
+                    "timeline_earliest_date": str(audit.timeline_earliest_date) if audit.timeline_earliest_date else None,
+                    "pre_timeline_warning": audit.pre_timeline_warning,
+                    "expected_count": len(audit.expected_symbols),
+                    "loaded_count": len(audit.loaded_symbols),
+                    "missing_symbols": list(audit.missing_symbols),
+                    "dropped_symbols": list(audit.dropped_symbols),
+                    "stale_price_fills": audit.stale_price_fills,
+                    "execution_timing": audit.execution_timing,
+                    "warnings": list(audit.warnings),
+                }
+                if audit is not None
+                else None
+            )
             data["snapshot"] = {
                 "strategy_name": snapshot.config.get("strategy", {}).get("name", "momentum_12_1"),
                 "metrics": {
                     "total_return": float(snapshot.metrics.total_return),
                     "annual_return": float(snapshot.metrics.annual_return),
                     "volatility_annual": float(snapshot.metrics.volatility_annual),
+                    "downside_volatility_annual": float(snapshot.metrics.downside_volatility_annual),
                     "sharpe_ratio": float(snapshot.metrics.sharpe_ratio),
                     "sortino_ratio": float(snapshot.metrics.sortino_ratio),
                     "max_drawdown": float(snapshot.metrics.max_drawdown),
@@ -185,8 +205,11 @@ class JobManager:
                         if snapshot.metrics.calmar_ratio is not None
                         else None
                     ),
+                    "risk_free_rate": float(snapshot.metrics.risk_free_rate),
+                    "annualized_turnover": float(snapshot.metrics.annualized_turnover),
                     "days_traded": len(snapshot.result.returns),
                 },
+                "data_audit": audit_payload,
                 "chart_path": snapshot.chart_path,
                 "chart_points": snapshot.chart_points,
                 "chart_min": snapshot.chart_min,
@@ -204,8 +227,16 @@ class JobManager:
                     for holding in snapshot.holdings
                 ],
                 "recent_trades": snapshot.recent_trades,
-                "start_date": str(snapshot.start_date),
-                "end_date": str(snapshot.end_date) if snapshot.end_date else "present",
+                "start_date": (
+                    str(audit.effective_eval_start)
+                    if audit is not None and audit.effective_eval_start is not None
+                    else str(snapshot.start_date)
+                ),
+                "end_date": (
+                    str(audit.effective_eval_end)
+                    if audit is not None and audit.effective_eval_end is not None
+                    else (str(snapshot.end_date) if snapshot.end_date else "present")
+                ),
             }
 
         return data

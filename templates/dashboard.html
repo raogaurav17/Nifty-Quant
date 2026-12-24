@@ -4,7 +4,7 @@
 
 {% block content %}
 <section class="hero-grid">
-  <form class="panel hero-panel control-form" method="get" action="/" id="backtestForm">
+  <form class="panel hero-panel control-form" method="get" action="/" id="backtestForm" data-async-submit="true">
     <input type="hidden" name="run" value="1">
 
     <!-- Strategy selection -->
@@ -74,6 +74,10 @@
               <span>Fit window (days)</span>
               <input type="number" step="5" min="20" name="fit_window" value="{{ form_values.fit_window }}">
             </label>
+            <label>
+              <span>Forecast horizon (days)</span>
+              <input type="number" step="1" min="1" max="63" name="forecast_horizon" value="{{ form_values.forecast_horizon }}">
+            </label>
           </div>
         </div>
       </div>
@@ -101,6 +105,21 @@
           <label>
             <span>Top K stocks</span>
             <input type="number" step="1" min="1" max="50" name="top_k" value="{{ form_values.top_k }}">
+          </label>
+          <label>
+            <span>Rebalance (trading days)</span>
+            <input type="number" step="1" min="1" max="252" name="rebalance_every" value="{{ form_values.rebalance_every }}">
+          </label>
+          <label>
+            <span>Execution timing</span>
+            <select name="execution_timing" class="select-input">
+              <option value="close" {% if form_values.execution_timing == 'close' %}selected{% endif %}>Close (T)</option>
+              <option value="next_open" {% if form_values.execution_timing == 'next_open' %}selected{% endif %}>Next Open (T+1)</option>
+            </select>
+          </label>
+          <label>
+            <span>Risk-free rate</span>
+            <input type="number" step="0.005" min="0" max="0.30" name="risk_free_rate" value="{{ form_values.risk_free_rate }}">
           </label>
         </div>
       </div>
@@ -308,65 +327,148 @@
     submitBtn.innerText = 'Run backtest';
   }
 
+  function createMetricChip(labelText, valueText) {
+    const chip = document.createElement('div');
+    chip.className = 'metric-chip';
+    const label = document.createElement('span');
+    label.textContent = labelText;
+    const strong = document.createElement('strong');
+    strong.textContent = valueText;
+    chip.appendChild(label);
+    chip.appendChild(strong);
+    return chip;
+  }
+
   function renderSnapshot(snap) {
     outputOverlay.classList.remove('active');
     resultsSection.classList.remove('output-running');
 
-    const percent = value => `${(value * 100).toFixed(2)}%`;
+    const percent = value => `${(Number(value) * 100).toFixed(2)}%`;
     const decimal = value => Number(value).toFixed(2);
 
-    // Render results cards
-    let metricsHtml = `
-      <div class="status-card">
-        <p class="eyebrow">Key metrics</p>
-        <div class="metric-rail">
-          <div class="metric-chip"><span>Total return</span><strong>${percent(snap.metrics.total_return)}</strong></div>
-          <div class="metric-chip"><span>Annual return</span><strong>${percent(snap.metrics.annual_return)}</strong></div>
-          <div class="metric-chip"><span>Volatility</span><strong>${percent(snap.metrics.volatility_annual)}</strong></div>
-          <div class="metric-chip"><span>Sharpe</span><strong>${decimal(snap.metrics.sharpe_ratio)}</strong></div>
-          <div class="metric-chip"><span>Max drawdown</span><strong>${percent(snap.metrics.max_drawdown)}</strong></div>
-          <div class="metric-chip"><span>Days traded</span><strong>${snap.metrics.days_traded}</strong></div>
-        </div>
-      </div>
-    `;
-    resultsContainer.innerHTML = metricsHtml;
+    // Render key metrics safely via DOM APIs (no innerHTML)
+    const metricsCard = document.createElement('div');
+    metricsCard.className = 'status-card';
+    const metricsEyebrow = document.createElement('p');
+    metricsEyebrow.className = 'eyebrow';
+    const rfLabel = snap.metrics.risk_free_rate != null
+      ? ` (Rf = ${(Number(snap.metrics.risk_free_rate) * 100).toFixed(2)}%)`
+      : '';
+    metricsEyebrow.textContent = `Key metrics${rfLabel}`;
+    metricsCard.appendChild(metricsEyebrow);
+
+    const rail = document.createElement('div');
+    rail.className = 'metric-rail';
+    const metricEntries = [
+      ['Total return', percent(snap.metrics.total_return)],
+      ['Annual return', percent(snap.metrics.annual_return)],
+      ['Volatility', percent(snap.metrics.volatility_annual)],
+      ['Sharpe', decimal(snap.metrics.sharpe_ratio)],
+      ['Max drawdown', percent(snap.metrics.max_drawdown)],
+      ['Sortino', decimal(snap.metrics.sortino_ratio)],
+      ['Calmar', snap.metrics.calmar_ratio == null ? '--' : decimal(snap.metrics.calmar_ratio)],
+      ['Turnover (p.a.)', percent(snap.metrics.annualized_turnover || 0)],
+      ['Days traded', String(snap.metrics.days_traded)],
+    ];
+    metricEntries.forEach(([labelText, valueText]) => {
+      rail.appendChild(createMetricChip(labelText, valueText));
+    });
+    metricsCard.appendChild(rail);
+
+    const resultNodes = [metricsCard];
+
+    // Render Data Coverage & Research Integrity Audit card
+    if (snap.data_audit) {
+      const audit = snap.data_audit;
+      const auditCard = document.createElement('div');
+      auditCard.className = 'status-card audit-card';
+      const auditEyebrow = document.createElement('p');
+      auditEyebrow.className = 'eyebrow';
+      auditEyebrow.textContent = 'Data coverage & integrity audit';
+      auditCard.appendChild(auditEyebrow);
+
+      const summary = document.createElement('p');
+      summary.className = 'audit-summary';
+      const timingLabel = audit.execution_timing === 'next_open' ? 'Next Open (T+1)' : 'Close (T)';
+      summary.textContent =
+        `Coverage: ${audit.loaded_count}/${audit.expected_count} constituents loaded · ` +
+        `Execution: ${timingLabel} · ` +
+        `Stale interior fills: ${audit.stale_price_fills}`;
+      auditCard.appendChild(summary);
+
+      if (Array.isArray(audit.warnings) && audit.warnings.length > 0) {
+        const warnList = document.createElement('ul');
+        warnList.className = 'audit-warnings';
+        audit.warnings.forEach(w => {
+          const li = document.createElement('li');
+          li.textContent = String(w);
+          warnList.appendChild(li);
+        });
+        auditCard.appendChild(warnList);
+      }
+      resultNodes.push(auditCard);
+    }
+
+    resultsContainer.replaceChildren(...resultNodes);
 
     // Render Chart
-    document.getElementById('equityEndVal').innerText = `₹${snap.equity_end.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
+    document.getElementById('equityEndVal').textContent = `₹${snap.equity_end.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
     const chartMid = (snap.chart_max + snap.chart_min) / 2;
-    document.getElementById('chartAxisHigh').innerText = `₹${Math.round(snap.chart_max).toLocaleString('en-IN')}`;
-    document.getElementById('chartAxisMid').innerText = `₹${Math.round(chartMid).toLocaleString('en-IN')}`;
-    document.getElementById('chartAxisLow').innerText = `₹${Math.round(snap.chart_min).toLocaleString('en-IN')}`;
-    document.getElementById('chartRangeVal').innerText = `${snap.start_date} → ${snap.end_date}`;
+    document.getElementById('chartAxisHigh').textContent = `₹${Math.round(snap.chart_max).toLocaleString('en-IN')}`;
+    document.getElementById('chartAxisMid').textContent = `₹${Math.round(chartMid).toLocaleString('en-IN')}`;
+    document.getElementById('chartAxisLow').textContent = `₹${Math.round(snap.chart_min).toLocaleString('en-IN')}`;
+    document.getElementById('chartRangeVal').textContent = `${snap.start_date} → ${snap.end_date}`;
 
     document.getElementById('svgLinePath').setAttribute('d', snap.chart_path);
     document.getElementById('svgAreaPath').setAttribute('d', `${snap.chart_path} L 1172,332 L 28,332 Z`);
     chartPoints = snap.chart_points || [];
 
-    // Render Holdings
+    // Render Holdings safely via DOM APIs (no innerHTML)
     const holdingsList = document.getElementById('holdingsList');
-    document.getElementById('holdingsCountVal').innerText = `${snap.holdings.length} names`;
+    document.getElementById('holdingsCountVal').textContent = `${snap.holdings.length} names`;
 
-    let holdingsHtml = `
-      <div class="allocation-header">
-        <span>Symbol</span>
-        <span>Forecast</span>
-        <span>Weight</span>
-      </div>
-    `;
-    snap.holdings.forEach(item => {
-      holdingsHtml += `
-        <div class="holding-row">
-          <div class="holding-meta">
-            <strong>${item.symbol}</strong>
-            <span class="holding-forecast">${item.forecast == null ? '--' : `${(item.forecast * 100).toFixed(2)}%`}</span>
-            <span>${item.percent.toFixed(2)}%</span>
-          </div>
-          <div class="bar-track"><div class="bar-fill" style="width: ${item.percent}%"></div></div>
-        </div>
-      `;
+    const holdingNodes = [];
+    const headerRow = document.createElement('div');
+    headerRow.className = 'allocation-header';
+    ['Symbol', 'Signal', 'Weight'].forEach(text => {
+      const col = document.createElement('span');
+      col.textContent = text;
+      headerRow.appendChild(col);
     });
-    holdingsList.innerHTML = holdingsHtml;
+    holdingNodes.push(headerRow);
+
+    snap.holdings.forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'holding-row';
+
+      const meta = document.createElement('div');
+      meta.className = 'holding-meta';
+
+      const symEl = document.createElement('strong');
+      symEl.textContent = String(item.symbol);
+      const fcEl = document.createElement('span');
+      fcEl.className = 'holding-forecast';
+      fcEl.textContent = item.forecast == null ? '--' : `${(Number(item.forecast) * 100).toFixed(2)}%`;
+      const wtEl = document.createElement('span');
+      wtEl.textContent = `${Number(item.percent).toFixed(2)}%`;
+
+      meta.appendChild(symEl);
+      meta.appendChild(fcEl);
+      meta.appendChild(wtEl);
+      row.appendChild(meta);
+
+      const track = document.createElement('div');
+      track.className = 'bar-track';
+      const fill = document.createElement('div');
+      fill.className = 'bar-fill';
+      const clampedPct = Math.max(0, Math.min(100, Number(item.percent) || 0));
+      fill.style.width = `${clampedPct}%`;
+      track.appendChild(fill);
+      row.appendChild(track);
+
+      holdingNodes.push(row);
+    });
+    holdingsList.replaceChildren(...holdingNodes);
 
     resultsSection.style.display = 'grid';
     finishJob();

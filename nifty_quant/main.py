@@ -25,24 +25,36 @@ def main() -> None:
     snapshot = build_backtest_snapshot(args.overrides)
     duration = time.perf_counter() - start_time
 
+    audit = snapshot.data_audit
     print("=" * 60)
     print("BACKTEST RESULTS")
     print("=" * 60)
-    print(f"Start equity:        ₹{snapshot.result.equity_curve.iloc[0]:>15,.2f}")
+    print(f"Initial capital:     ₹{snapshot.initial_capital:>15,.2f}")
     print(f"End equity:          ₹{snapshot.result.equity_curve.iloc[-1]:>15,.2f}")
+    if audit is not None:
+        print(f"Evaluation period:   {audit.effective_eval_start} -> {audit.effective_eval_end}")
+        print(f"Execution timing:    {audit.execution_timing:>16}")
+        print(f"Constituents loaded: {len(audit.loaded_symbols)}/{len(audit.expected_symbols)}")
     print()
     print(f"Total return:        {snapshot.metrics.total_return:>15.2%}")
     print(f"Annual return:       {snapshot.metrics.annual_return:>15.2%}")
     print(f"Annual volatility:   {snapshot.metrics.volatility_annual:>15.2%}")
+    print(f"Downside volatility: {snapshot.metrics.downside_volatility_annual:>15.2%}")
     print()
-    print(f"Sharpe ratio:        {snapshot.metrics.sharpe_ratio:>15.4f}")
+    print(f"Sharpe ratio:        {snapshot.metrics.sharpe_ratio:>15.4f}  (Rf = {snapshot.metrics.risk_free_rate:.2%})")
     print(f"Sortino ratio:       {snapshot.metrics.sortino_ratio:>15.4f}")
     print(f"Max drawdown:        {snapshot.metrics.max_drawdown:>15.2%}")
     if snapshot.metrics.calmar_ratio is not None:
         print(f"Calmar ratio:        {snapshot.metrics.calmar_ratio:>15.4f}")
+    print(f"Turnover (p.a.):     {snapshot.metrics.annualized_turnover:>15.2%}")
     print()
-    print(f"Observations:        {len(snapshot.result.returns):>15,}")
+    print(f"Observations:        {len(snapshot.result.returns):>15,} trading days")
     print(f"Time taken:          {duration:>14.2f}s")
+    if audit and audit.warnings:
+        print("-" * 60)
+        print("DATA AUDIT WARNINGS:")
+        for w in audit.warnings:
+            print(f"  ! {w}")
     print("=" * 60)
 
 

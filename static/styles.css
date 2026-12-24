@@ -916,12 +916,31 @@ label.span-2 {
 
 .metrics-results-panel .metric-rail {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
 .metrics-results-panel .status-card + .status-card {
-  margin-top: 0;
+  margin-top: 14px;
+}
+
+.audit-card {
+  border-color: rgba(202, 220, 224, 0.22);
+}
+
+.audit-summary {
+  margin: 0;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.audit-warnings {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  color: var(--warning, #ffcb6b);
+  font-size: 0.8rem;
+  line-height: 1.5;
 }
 
 .output-section.output-running > .chart-panel,
