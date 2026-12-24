@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 import logging
 import time
 from typing import Iterator
@@ -67,13 +67,17 @@ class YahooPriceRepository(PriceRepository):
         retry_delay_seconds: float = 1.0,
     ) -> pd.DataFrame:
         """Download price data with retry logic and error suppression."""
+        # Yahoo Finance treats `end` as exclusive, whereas PriceRepository defines
+        # `end_date` as inclusive. Advance by 1 calendar day to include `end_date`.
+        yf_end = (end_date + timedelta(days=1)).isoformat() if end_date else None
+
         for attempt in range(1, max_attempts + 1):
             try:
                 with self._suppress_yfinance_errors():
                     return yf.download(
                         tickers=symbols,
                         start=start_date.isoformat(),
-                        end=end_date.isoformat() if end_date else None,
+                        end=yf_end,
                         auto_adjust=False,
                         progress=False,
                         group_by="ticker",
@@ -104,6 +108,31 @@ class YahooPriceRepository(PriceRepository):
         finally:
             yfinance_logger.setLevel(previous_level)
 
+    @staticmethod
+    def _build_symbol_frame(sym_df: pd.DataFrame, symbol: str) -> pd.DataFrame:
+        """Build a standardized per-symbol DataFrame preserving OHLCV when present."""
+        adj_close_col = "Adj Close" if "Adj Close" in sym_df.columns else "Close"
+        if adj_close_col not in sym_df.columns:
+            return pd.DataFrame()
+
+        columns: dict[str, pd.Series] = {
+            "adj_close": sym_df[adj_close_col],
+            "volume": sym_df.get("Volume", pd.Series(0.0, index=sym_df.index)),
+        }
+        for raw_col, out_col in (
+            ("Open", "open"),
+            ("High", "high"),
+            ("Low", "low"),
+            ("Close", "close"),
+        ):
+            if raw_col in sym_df.columns:
+                columns[out_col] = sym_df[raw_col]
+
+        out = pd.DataFrame(columns, index=sym_df.index).dropna(subset=["adj_close"])
+        if out.empty:
+            return out
+        return remove_isolated_price_spikes(out, symbol)
+
     def _extract_symbol_data(
         self,
         raw: pd.DataFrame,
@@ -124,28 +153,14 @@ class YahooPriceRepository(PriceRepository):
                 if sym_df.empty:
                     continue
 
-                adj_close_col = "Adj Close" if "Adj Close" in sym_df.columns else "Close"
-                out = pd.DataFrame(
-                    {
-                        "adj_close": sym_df[adj_close_col],
-                        "volume": sym_df.get("Volume", pd.Series(0.0, index=sym_df.index)),
-                    },
-                    index=sym_df.index,
-                ).dropna(subset=["adj_close"])
+                out = self._build_symbol_frame(sym_df, symbol)
                 if not out.empty:
-                    symbol_to_df[symbol] = remove_isolated_price_spikes(out, symbol)
+                    symbol_to_df[symbol] = out
         else:
             # Handle single-level columns for single symbol request
-            adj_close_col = "Adj Close" if "Adj Close" in raw.columns else "Close"
             symbol = symbols[0]
-            out = pd.DataFrame(
-                {
-                    "adj_close": raw[adj_close_col],
-                    "volume": raw.get("Volume", pd.Series(0.0, index=raw.index)),
-                },
-                index=raw.index,
-            ).dropna(subset=["adj_close"])
+            out = self._build_symbol_frame(raw, symbol)
             if not out.empty:
-                symbol_to_df[symbol] = remove_isolated_price_spikes(out, symbol)
+                symbol_to_df[symbol] = out
 
         return symbol_to_df

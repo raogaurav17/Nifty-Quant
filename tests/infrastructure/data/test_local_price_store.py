@@ -62,3 +62,26 @@ def test_local_price_store_filters_existing_isolated_price_spike(tmp_path: Path)
 
     result = store.read("SPIKE.NS")
     assert list(result["adj_close"]) == [100.0, 101.0]
+
+
+def test_local_price_store_replace_overwrites_existing_series(tmp_path: Path):
+    store = LocalPriceStore(tmp_path, storage_format="csv")
+    dates1 = pd.date_range("2023-01-01", periods=3, freq="D")
+    df1 = pd.DataFrame({"adj_close": [100.0, 101.0, 102.0], "volume": [10, 20, 30]}, index=dates1)
+    store.upsert("TEST.NS", df1)
+
+    dates2 = pd.date_range("2023-01-02", periods=2, freq="D")
+    df2 = pd.DataFrame({"adj_close": [50.5, 51.0], "volume": [20, 30]}, index=dates2)
+    store.upsert("TEST.NS", df2, replace=True)
+
+    result = store.read("TEST.NS")
+    assert len(result) == 2
+    assert list(result["adj_close"]) == [50.5, 51.0]
+
+
+def test_local_price_store_rejects_path_traversal(tmp_path: Path):
+    import pytest
+
+    store = LocalPriceStore(tmp_path, storage_format="csv")
+    with pytest.raises(ValueError):
+        store.read("../evil")

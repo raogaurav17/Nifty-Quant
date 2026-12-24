@@ -42,9 +42,17 @@ class LocalPriceStore:
             return "csv"
 
     def _get_file_path(self, symbol: str) -> Path:
-        safe_symbol = symbol.replace("/", "_").replace("\\", "_")
+        if not symbol or not isinstance(symbol, str):
+            raise ValueError("Symbol must be a non-empty string")
+        safe_symbol = Path(symbol.replace("/", "_").replace("\\", "_")).name
+        if not safe_symbol or safe_symbol in (".", "..") or ".." in safe_symbol:
+            raise ValueError(f"Invalid symbol for local storage: {symbol!r}")
         extension = "parquet" if self._storage_format == "parquet" else "csv"
-        return self.prices_dir / f"{safe_symbol}.{extension}"
+        candidate = (self.prices_dir / f"{safe_symbol}.{extension}").resolve()
+        base_resolved = self.prices_dir.resolve()
+        if not candidate.is_relative_to(base_resolved):
+            raise ValueError(f"Path traversal detected for symbol: {symbol!r}")
+        return candidate
 
     def read(
         self,
@@ -92,8 +100,16 @@ class LocalPriceStore:
 
         return df
 
-    def upsert(self, symbol: str, new_df: pd.DataFrame) -> None:
-        """Merge new price data into the existing symbol file, deduplicating by date."""
+    def upsert(self, symbol: str, new_df: pd.DataFrame, replace: bool = False) -> None:
+        """Merge new price data into the existing symbol file, deduplicating by date.
+
+        Args:
+            symbol: Ticker symbol.
+            new_df: DataFrame of newly fetched price rows.
+            replace: If True, overwrite the existing cached series completely
+                (used when retroactive corporate-action adjustments invalidate
+                previously cached adjusted closes).
+        """
         if new_df.empty:
             return
 
@@ -103,11 +119,14 @@ class LocalPriceStore:
         if clean_new.index.tz is not None:
             clean_new.index = clean_new.index.tz_localize(None)
 
-        existing_df = self.read(symbol)
-        if not existing_df.empty:
-            combined = pd.concat([existing_df, clean_new])
-        else:
+        if replace:
             combined = clean_new
+        else:
+            existing_df = self.read(symbol)
+            if not existing_df.empty:
+                combined = pd.concat([existing_df, clean_new])
+            else:
+                combined = clean_new
 
         # Deduplicate on index (keeping newest) and sort
         combined = combined[~combined.index.duplicated(keep="last")].sort_index()

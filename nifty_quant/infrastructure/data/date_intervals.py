@@ -131,6 +131,14 @@ class IntervalRegistry:
         existing = self._symbol_intervals.get(symbol, [])
         self._symbol_intervals[symbol] = merge_intervals([*existing, interval])
 
+    def replace_intervals(self, symbol: str, intervals: Sequence[DateInterval]) -> None:
+        """Replace all registered intervals for a symbol (e.g. after full refresh)."""
+        self._symbol_intervals[symbol] = merge_intervals(intervals)
+
+    def clear_symbol(self, symbol: str) -> None:
+        """Remove all registered intervals for a symbol."""
+        self._symbol_intervals.pop(symbol, None)
+
     def get_missing_gaps(self, symbol: str, target: DateInterval) -> list[DateInterval]:
         """Calculate missing date ranges for a symbol given a target interval."""
         covered = self._symbol_intervals.get(symbol, [])

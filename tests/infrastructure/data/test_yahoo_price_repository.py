@@ -256,3 +256,43 @@ def test_download_retries_after_exception(monkeypatch):
 
     assert set(result.keys()) == {"AAA.NS"}
     assert fake_download.call_count == 2
+
+
+def test_get_prices_advances_end_date_for_inclusive_yahoo_range_and_preserves_ohlcv(monkeypatch):
+    dates = pd.date_range("2020-01-01", periods=2, freq="D")
+    raw = pd.DataFrame(
+        {
+            "Open": [99.0, 100.5],
+            "High": [102.0, 103.0],
+            "Low": [98.0, 100.0],
+            "Close": [101.0, 102.0],
+            "Adj Close": [100.0, 101.0],
+            "Volume": [1000, 1200],
+        },
+        index=dates,
+    )
+
+    called = {}
+
+    def fake_download(**kwargs):
+        called.update(kwargs)
+        return raw
+
+    monkeypatch.setattr(
+        "nifty_quant.infrastructure.data.yahoo_price_repository.yf.download",
+        fake_download,
+    )
+
+    repo = YahooPriceRepository()
+    result = repo.get_prices(
+        symbols=["OHLC.NS"],
+        start_date=date(2020, 1, 1),
+        end_date=date(2020, 1, 2),
+    )
+
+    # yfinance end is exclusive, so inclusive end_date=2020-01-02 must request 2020-01-03
+    assert called["end"] == "2020-01-03"
+    df = result["OHLC.NS"]
+    assert list(df.columns) == ["adj_close", "volume", "open", "high", "low", "close"]
+    assert float(df.iloc[0]["open"]) == 99.0
+    assert float(df.iloc[1]["close"]) == 102.0
