@@ -10,36 +10,41 @@ A systematic, **multi-strategy** backtesting framework for the NSE NIFTY 50 univ
 ## Features
 
 - **Strategy Plugin System** — each strategy lives in its own file; swap with a single CLI flag or dropdown selector.
-- **Survivorship Bias-Free Dynamic Universe** — tracks official semi-annual NSE reconstitutions and corporate actions (2019–2026). On each rebalance date, evaluates and trades only stocks that were genuine index constituents on that date.
+- **Survivorship Bias-Free Dynamic Universe** — tracks official semi-annual NSE reconstitutions and corporate actions (2019–2026). On each rebalance date, evaluates and trades only stocks that were genuine index constituents on that date, and triggers immediate exit when a held stock leaves the index or delists.
+- **Research-Grade Simulation Accounting** — dynamically sizes pre-evaluation warmup windows and excludes warmup bars from returns/metrics; models true **share-drifting weights** between rebalances with drift-inclusive turnover and NAV-scaled costs; supports both **Close (`T`)** and **Next Open (`T+1`)** execution using split/dividend-adjusted OHLCV.
+- **Data Coverage & Integrity Audit** — every run emits a `DataAudit` summary reporting loaded vs. expected constituents, missing/delisted symbols, bounded interior stale-price fills, execution timing, and explicit warnings if `start_date` precedes the verified March 2019 reconstitution timeline.
+- **Calibrated Risk Metrics** — wires `conf/metrics/standard.yaml` (`Rf = 6.50%`, 252 trading days), target semi-deviation Sortino ratio, and annualized one-way turnover consistently across CLI, dashboard, and `benchmark.py`.
 - **Low-Volatility Anomaly** — ranks universe constituents by trailing realized volatility and weights top-K lowest-risk stocks.
 - **Momentum 12-1** — classic cross-sectional momentum with inverse-vol sizing and recent-month skip.
-- **AR(p) / ARIMA Signal** — vectorised autoregressive return forecast (batched numpy OLS, ~20,000× faster than MLE).
-- **Interval-Aware Local Data Cache** — tracks downloaded date intervals per ticker, calculates and fetches only missing date gaps, and stores unified per-symbol price files without redundant network calls.
-- **Async Compute & Job Queue** — background thread execution (`JobManager`) decoupled from web request loops.
+- **AR(p) / ARIMA Signal** — vectorised autoregressive return forecast (batched numpy OLS, ~23,000× faster than MLE) with configurable multi-step `forecast_horizon`.
+- **Corporate-Action-Safe Interval Data Cache** — stores full OHLCV per symbol, uses inclusive date boundaries, checks overlapping stitch anchors to auto-refresh full symbol history on retroactive split/dividend restatements, and avoids freezing incomplete intraday `date.today()` bars.
+- **Async Compute & Job Queue** — background thread execution (`JobManager`) decoupled from web request loops, with thread-safe Hydra config composition.
 - **Real-Time Progress Streaming** — WebSockets (`/ws/backtest/{job_id}`) and REST API (`/api/backtest/...`) stream live backtest progress bars & status updates.
-- **Inverse Volatility Sizing** — positions balanced by 60-day rolling σ, capped at 20% per stock with volatility targeting.
-- **Realistic Cost Modelling** — brokerage + slippage applied at every rebalance step.
-- **NIFTY 50 Universe** — India's 50 largest listed companies, reconstructed dynamically across time (survivorship bias-free).
-- **Hydra Configuration** — every parameter (strategy, universe, dates, capital, costs) overrideable from CLI or web UI.
-- **Web Dashboard** — FastAPI + Jinja2 + WebSocket interface with dynamic strategy and universe selectors and dedicated parameter subwindows.
+- **Inverse Volatility Sizing** — positions balanced by 60-day rolling σ, strictly capped at `max_weight` per stock with NaN-safe covariance volatility targeting.
+- **Realistic Cost Modelling** — brokerage + slippage applied on actual current portfolio NAV and drifted rebalance turnover.
+- **Hydra Configuration** — every parameter (strategy, universe, dates, execution timing, risk-free rate, capital, costs) overrideable from CLI or web UI.
+- **Web Dashboard** — FastAPI + Jinja2 + WebSocket interface with dynamic strategy selectors, Phase 1 research controls, live data audit diagnostics, and XSS-safe DOM rendering.
 
 ---
 
-## Backtest Results (Jan 2022 – Jun 2026)
+## Backtest Results (Jan 2022 – Dec 2026)
 
-| Metric | Low Volatility | Momentum 12-1 | AR(2) OLS | AR(2) MLE |
-|---|---|---|---|---|
-| Total return | +63.85% | **+79.67%** | +58.26% | +55.99% |
-| Annual return | **11.90%** | 11.26% | 8.72% | 8.43% |
-| Annual volatility | **8.52%** | 10.06% | 10.73% | 10.59% |
-| Sharpe ratio | **1.40** | 1.11 | 0.83 | 0.82 |
-| Sortino ratio | **1.68** | 1.31 | 1.11 | 1.09 |
-| Max drawdown | **−11.98%** | −13.00% | −20.47% | −20.38% |
-| Calmar ratio | **0.99** | 0.87 | 0.43 | 0.41 |
-| Observations | 1,384 days | 1,384 days | 1,384 days | 1,384 days |
-| Time taken | **0.04s** | 30.64s | 135.47s | 282.17s |
+All strategy runs below use the exact same warmup-free evaluation window (**2022-01-03 → 2026-12-23**, 1,229 trading days), share-drifting portfolio accounting, NAV-scaled brokerage (3 bps) + slippage (5 bps), `Rf = 6.50%`, and 252 trading days/year:
 
-> Results include brokerage and slippage costs. Not financial advice.
+| Metric | Momentum 12-1 (Close) | Momentum 12-1 (Next Open) | Low Volatility (Close) | Low Volatility (Next Open) | AR(2) OLS (1d) | AR(2) OLS (21d) | NIFTY 50 (`^NSEI`, PR) | `NIFTYBEES.NS` (TRI proxy) |
+|---|---|---|---|---|---|---|---|---|
+| Total return | **+46.93%** | +36.37% | +39.43% | +39.16% | +17.08% | +22.32% | +44.82% | +52.25% |
+| Annual return (252d) | **+8.21%** | +6.57% | +7.05% | +7.01% | +3.29% | +4.22% | +7.90% | +9.03% |
+| Annual volatility | 10.85% | 10.84% | 10.40% | **10.30%** | 10.90% | 10.41% | 13.82% | 12.62% |
+| Downside vol (MAR=`Rf`) | 8.05% | 8.05% | 7.49% | **7.45%** | 8.14% | 7.51% | 9.91% | 8.93% |
+| Sharpe ratio (`Rf = 6.5%`) | **0.18** | 0.04 | 0.08 | 0.08 | −0.25 | −0.18 | 0.15 | 0.23 |
+| Sortino ratio | **0.25** | 0.06 | 0.11 | 0.11 | −0.33 | −0.24 | 0.21 | 0.33 |
+| Max drawdown | **−17.62%** | −22.13% | −21.49% | −23.27% | −23.73% | −20.82% | −16.47% | −15.73% |
+| Calmar ratio | **0.47** | 0.30 | 0.33 | 0.30 | 0.14 | 0.20 | 0.48 | 0.57 |
+| Turnover (p.a., 1-way) | 264.36% | 245.61% | 183.16% | **182.21%** | 655.87% | 473.14% | — | — |
+| Observations | 1,229 days | 1,229 days | 1,229 days | 1,229 days | 1,229 days | 1,229 days | 1,227 days | 1,225 days |
+
+> **Data Audit Note:** 58 of 60 expected dynamic NIFTY 50 constituents loaded from Yahoo Finance over 2022–2026 (`HDFC.NS` and `LTIM.NS` returned no Yahoo data and are surfaced in `DataAudit.warnings`). Notice also that `^NSEI` is a Price Return Index (ex-dividends), whereas `NIFTYBEES.NS` approximates NIFTY 50 Total Return (TRI). Results include brokerage and slippage costs. Not financial advice.
 
 ---
 
@@ -49,9 +54,9 @@ Comparing AR(2) model estimation speed across 50 NIFTY constituent stocks (60 tr
 
 | Model Fitting Engine | Vectorization / Concurrency | Avg Time / Step (50 stocks) | Avg Time / Stock | Speedup |
 |---|---|---|---|---|
-| **Batched OLS** | SIMD vectorised `numpy.einsum` | **0.184 ms** (0.000184 s) | **0.0037 ms** | **20,726.0× FASTER** |
-| **Parallel MLE** | `statsmodels.tsa.arima` (4 Threads) | 3,823.92 ms (3.8239 s) | 76.48 ms | 1.0× (baseline) |
-| **Sequential MLE** | `statsmodels.tsa.arima` (Single Thread) | 3,608.14 ms (3.6081 s) | 72.16 ms | 1.06× |
+| **Batched OLS** | SIMD vectorised `numpy.einsum` | **0.348 ms** (0.000348 s) | **0.0070 ms** | **23,291.6× FASTER** |
+| **Parallel MLE** | `statsmodels.tsa.arima` (4 Threads) | 8,100.40 ms (8.1004 s) | 162.01 ms | 1.0× (baseline) |
+| **Sequential MLE** | `statsmodels.tsa.arima` (Single Thread) | 5,695.50 ms (5.6955 s) | 113.91 ms | 1.42× |
 
 Run the micro-benchmark locally:
 
@@ -94,25 +99,26 @@ cash_buffer: 0.05
 target_annual_vol: 0.10
 ```
 
-### `arima` (default)
+### `arima`
 
-Fits an AR(p) model on each stock's log-return history, takes a one-step-ahead forecast, and selects the top-k stocks with the highest **positive** forecast.
+Fits an AR(p) model on each stock's log-return history (excluding sparse/pre-IPO tickers rather than filling missing returns with zero), computes a cumulative `forecast_horizon`-step return forecast, and selects the top-k stocks with the highest **positive** forecast.
 
 Two fitting methods:
 
 | `method` | Engine | Speed | Notes |
 |---|---|---|---|
-| `ols` (default) | Batched numpy einsum + solve | ~0.18 ms / step (~20,000× faster) | Pure AR(p); no MA terms |
-| `mle` | statsmodels ARIMA(p,d,q) | ~3.8 s / step | Full ARIMA with MA terms |
+| `ols` (default) | Batched numpy einsum + solve | ~0.35 ms / step (~23,000× faster) | Pure AR(p); supports iterated multi-step `forecast_horizon` |
+| `mle` | statsmodels ARIMA(p,d,q) | ~8.1 s / step | Full ARIMA with MA terms |
 
 ```yaml
 # conf/strategy/arima.yaml
 name: arima
-method: ols        # ols (fast) or mle (statsmodels, slow)
-arima_p: 2         # AR lag order
-arima_d: 0         # integration order (mle only)
-arima_q: 0         # MA order (mle only)
-fit_window: 60     # trading days of history fed to model
+method: ols          # ols (fast) or mle (statsmodels, slow)
+arima_p: 2           # AR lag order
+arima_d: 0           # integration order (mle only)
+arima_q: 0           # MA order (mle only)
+fit_window: 60       # trading days of history fed to model
+forecast_horizon: 1  # cumulative forward trading days to forecast (e.g. 1 or 21)
 top_k: 10
 vol_lookback_days: 60
 max_weight: 0.20
@@ -135,17 +141,24 @@ uv sync
 ### Run a backtest
 
 ```bash
-# Run Momentum 12-1 with Survivorship Bias-Free Dynamic Universe
+# Run Momentum 12-1 with Survivorship Bias-Free Dynamic Universe (stock advisor CLI)
 uv run python main.py strategy=momentum_12_1
 
-# Run Low-Volatility strategy
-uv run python main.py strategy=low_vol
+# Run compact backtest metrics CLI with Next-Open (T+1) execution
+uv run python -m nifty_quant.main strategy=momentum_12_1 backtest.execution_timing=next_open
 
-# Run ARIMA with custom params
-uv run python main.py strategy=arima strategy.arima_p=3 strategy.top_k=5
+# Run Low-Volatility strategy with custom risk-free rate and rebalance cadence
+uv run python main.py strategy=low_vol backtest.rebalance_every=21 metrics.risk_free_rate=0.065
+
+# Run ARIMA with 21-day multi-step horizon matching monthly holding period
+uv run python main.py strategy=arima strategy.arima_p=2 strategy.forecast_horizon=21
 
 # Override dates and capital
-uv run python main.py backtest.start_date=2020-01-01 backtest.initial_capital=500000
+uv run python main.py backtest.start_date=2022-01-01 backtest.initial_capital=500000
+
+# Compare against NIFTY 50 Price Return (^NSEI) or Total Return proxy (NIFTYBEES.NS)
+uv run python benchmark.py --start 2022-01-01 --rf 0.065
+uv run python benchmark.py --ticker NIFTYBEES.NS --start 2022-01-01 --rf 0.065
 ```
 
 ### Launch the web dashboard
@@ -354,6 +367,14 @@ start_date: "2022-01-01"
 end_date: null           # null = run to today
 initial_capital: 1_000_000
 rebalance_every: 21      # trading days between rebalances
+execution_timing: "close" # "close" (T close) or "next_open" (T+1 open via OHLCV)
+```
+
+### `conf/metrics/standard.yaml`
+
+```yaml
+risk_free_rate: 0.065     # Annualized India T-bill / MIBOR proxy (6.5%)
+annualization_factor: 252 # Trading days per year
 ```
 
 ### `conf/data/yahoo.yaml` — local caching and data provider settings
@@ -362,7 +383,7 @@ rebalance_every: 21      # trading days between rebalances
 provider: yahoo
 adjusted_prices: true
 use_cache: true          # enable local interval-aware caching
-cache_dir: "data/cache"  # directory for cached prices & interval registry
+cache_dir: "data/cache"  # directory for cached OHLCV prices & interval registry
 force_refresh: false     # set true to bypass cache and re-download
 ```
 
@@ -370,14 +391,14 @@ force_refresh: false     # set true to bypass cache and re-download
 
 ## Local Data Store & Interval Caching
 
-To avoid repeatedly re-downloading market data from Yahoo Finance on every backtest run, the framework includes an **Interval-Aware Caching Layer** (`CachedPriceRepository`):
+To avoid repeatedly re-downloading market data from Yahoo Finance on every backtest run, the framework includes a **Corporate-Action-Safe Interval Caching Layer** (`CachedPriceRepository`):
 
 ### How It Works
 
-1. **Interval Registry (`intervals.json`)**: Tracks the exact date intervals `[start, end]` downloaded for each symbol.
-2. **Smart Gap Detection**: When querying a date range $[R_{start}, R_{end}]$, it computes the set difference against covered intervals ($[R_{start}, R_{end}] \setminus \bigcup \mathcal{I}_{covered}$) to find only missing sub-intervals.
-3. **Targeted Upstream Downloads**: Only missing gaps are fetched from Yahoo Finance. Identical gaps across multiple tickers are batched into a single upstream request.
-4. **Consolidated Per-Symbol Storage**: Avoids fragmented per-interval files. Each ticker has a single continuous time-series (`data/cache/prices/<SYMBOL>.csv` or `.parquet`) with atomic writes and date deduplication (`keep="last"`).
+1. **Interval Registry (`intervals.json`)**: Tracks the exact closed date intervals `[start, end]` downloaded for each symbol. Never permanently caches `date.today()` so incomplete intraday bars are always refreshed on subsequent runs.
+2. **Inclusive Yahoo Date Handling & OHLCV Storage**: Advances Yahoo Finance's exclusive `end` parameter by 1 day so inclusive date queries never drop boundary rows, and preserves full OHLCV (`open`, `high`, `low`, `close`, `adj_close`, `volume`) for next-open execution and research diagnostics.
+3. **Smart Gap Detection & Stitch Verification**: When querying a date range $[R_{start}, R_{end}]$, it computes missing sub-intervals ($[R_{start}, R_{end}] \setminus \bigcup \mathcal{I}_{covered}$) and anchors each gap against 1 overlapping cached trading date. If Yahoo retroactively restated historical `adj_close` after a split or dividend (`> 0.1%` divergence on the anchor date), the cache automatically triggers a clean full-span replacement for that symbol to prevent artificial jump artifacts.
+4. **Consolidated Per-Symbol Storage**: Each ticker has a single continuous time-series (`data/cache/prices/<SYMBOL>.csv` or `.parquet`) with atomic writes, path-traversal validation, isolated zero-volume spike removal, and date deduplication (`keep="last"`).
 5. **Seamless Range Merging**: Newly downloaded intervals are merged with existing overlapping or adjacent date ranges.
 
 ```bash
@@ -601,12 +622,21 @@ uv run python benchmark_fit_time.py
 
 ## Known Limitations
 
-- **Data quality** — relies on Yahoo Finance, which occasionally has gaps or adjusted-price errors for delisted/merged symbols.
-- **Transaction costs** — computed on initial capital, not current portfolio value (understates costs as equity grows).
+- **Upstream Yahoo Finance coverage for delisted/renamed NSE tickers** — Yahoo Finance does not always serve merged or renamed Indian symbols (for example, `HDFC.NS` and `LTIM.NS` currently return empty responses). Every backtest surfaces missing tickers explicitly in `DataAudit.warnings` rather than silently omitting them.
+- **Dynamic constituent timeline begins March 2019** — `conf/universe/nifty50_timeline.json` covers verified NSE reconstitutions from `2019-03-29` onward. Requesting an earlier `start_date` projects the earliest snapshot backward and emits an explicit pre-timeline survivorship warning.
+- **Simplified Indian equity cost stack** — `IndiaEquitiesExecutionModel` applies linear brokerage + slippage on actual portfolio NAV and drifted turnover, but does not yet itemize NSE statutory delivery charges (STT, stamp duty, exchange/SEBI fees, GST) or ADV-based market impact.
+- **Idle cash earns 0%** — uninvested capital from `cash_buffer` and volatility targeting currently earns zero overnight yield (no T-bill / LiquidBees accrual).
 
 ---
 
 ## Security
+
+### Web Input Validation, XSS Prevention & Storage Hardening
+
+- **Strict API parameter validation (`nifty_quant/web/app.py`)**: All parameters sent to `POST /api/backtest/run` are validated against explicit allow-lists (`available_strategies()`, universe names, execution timing) and numeric/ISO-date bounds before constructing Hydra overrides; invalid inputs return HTTP 422.
+- **XSS-safe dashboard rendering (`templates/dashboard.html`)**: Metrics cards, data audit warnings, and holdings rows are built via `document.createElement()`, `textContent`, and `replaceChildren()` with zero `innerHTML` sinks.
+- **Defensive HTTP headers (`nifty_quant/web/app.py`)**: All responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, and `Referrer-Policy: same-origin`.
+- **Cache path traversal protection (`nifty_quant/infrastructure/data/local_price_store.py`)**: Symbol filenames are sanitized and strictly verified to resolve inside `prices_dir`.
 
 ### SQL Injection Prevention (Fixed)
 
