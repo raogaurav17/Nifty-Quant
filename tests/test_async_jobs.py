@@ -190,3 +190,29 @@ def test_websocket_returns_already_completed_job():
     assert data["progress"] == 1.0
     manager.jobs.pop(job.job_id, None)
 
+
+@pytest.mark.anyio
+async def test_dashboard_renders_phase1_controls_and_security_headers():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        reg = await client.post(
+            "/auth/register",
+            json={
+                "email": "ui@example.com",
+                "username": "uiuser",
+                "password": "password123",
+            },
+        )
+        assert reg.status_code == 201
+        token = reg.json()["access_token"]
+
+        resp = await client.get("/", headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 200
+        assert resp.headers.get("x-content-type-options") == "nosniff"
+        assert resp.headers.get("x-frame-options") == "SAMEORIGIN"
+        html = resp.text
+        assert 'name="rebalance_every"' in html
+        assert 'name="execution_timing"' in html
+        assert 'name="risk_free_rate"' in html
+        assert 'name="forecast_horizon"' in html
+        assert 'data-async-submit="true"' in html
+

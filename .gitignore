@@ -212,8 +212,10 @@ outputs/
 .vscode/
 
 cache_data/
+data/cache/
 
 # Application database
+data/
 data/*.db
 data/*.db-wal
 data/*.db-shm

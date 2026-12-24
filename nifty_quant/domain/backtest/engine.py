@@ -113,8 +113,10 @@ class BacktestEngine:
             audit_warnings.append(msg)
             logger.warning(msg)
 
-        loaded_symbols = sorted(prices.columns.tolist())
+        eval_expected_set = set(eval_expected_symbols)
+        loaded_symbols = sorted(s for s in eval_expected_symbols if s in prices.columns)
         missing_symbols = sorted(s for s in eval_expected_symbols if s not in price_data or price_data[s].empty)
+        eval_dropped = sorted(s for s in dropped_symbols if s in eval_expected_set)
         if missing_symbols:
             preview = ", ".join(missing_symbols[:8])
             suffix = f" (+{len(missing_symbols) - 8} more)" if len(missing_symbols) > 8 else ""
@@ -145,7 +147,7 @@ class BacktestEngine:
                 expected_symbols=tuple(eval_expected_symbols),
                 loaded_symbols=(),
                 missing_symbols=tuple(missing_symbols),
-                dropped_symbols=tuple(dropped_symbols),
+                dropped_symbols=tuple(eval_dropped),
                 stale_price_fills=stale_price_fills,
                 execution_timing=effective_timing,
                 warnings=tuple(audit_warnings),
@@ -176,7 +178,7 @@ class BacktestEngine:
                 expected_symbols=tuple(eval_expected_symbols),
                 loaded_symbols=tuple(loaded_symbols),
                 missing_symbols=tuple(missing_symbols),
-                dropped_symbols=tuple(dropped_symbols),
+                dropped_symbols=tuple(eval_dropped),
                 stale_price_fills=stale_price_fills,
                 execution_timing=effective_timing,
                 warnings=tuple(audit_warnings),
@@ -236,7 +238,7 @@ class BacktestEngine:
             expected_symbols=tuple(eval_expected_symbols),
             loaded_symbols=tuple(loaded_symbols),
             missing_symbols=tuple(missing_symbols),
-            dropped_symbols=tuple(dropped_symbols),
+            dropped_symbols=tuple(eval_dropped),
             stale_price_fills=stale_price_fills,
             execution_timing=effective_timing,
             warnings=tuple(audit_warnings),

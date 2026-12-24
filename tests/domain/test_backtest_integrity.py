@@ -286,6 +286,7 @@ def test_data_audit_warns_on_pre_timeline_start_and_missing_symbols():
     assert audit is not None
     assert audit.pre_timeline_warning is True
     assert audit.timeline_earliest_date == date(2019, 3, 29)
+    assert len(audit.loaded_symbols) <= len(audit.expected_symbols)
     assert "OLD" in audit.missing_symbols
     assert audit.execution_timing == "close"
     assert len(audit.warnings) >= 3
