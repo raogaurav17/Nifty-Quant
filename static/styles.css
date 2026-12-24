@@ -1755,3 +1755,40 @@ select.select-input:focus,
   cursor: not-allowed;
   transform: none;
 }
+
+
+/* ── Topbar User Navigation & Logout ── */
+.user-nav {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.user-greeting {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 0.88rem;
+  color: var(--accent);
+  background: rgba(255, 255, 255, 0.06);
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--stroke);
+}
+
+.logout-btn {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 125, 134, 0.35);
+  background: rgba(255, 125, 134, 0.08);
+  color: #ffd6da;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.18s, border-color 0.18s, transform 0.18s;
+}
+
+.logout-btn:hover {
+  background: rgba(255, 125, 134, 0.18);
+  border-color: rgba(255, 125, 134, 0.6);
+  transform: translateY(-1px);
+}

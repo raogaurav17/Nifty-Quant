@@ -123,16 +123,23 @@ class User:
             raise RuntimeError("User insert returned no row")
         return cls._from_row(row)
 
+    # Allowlisted column names to prevent SQL injection via field interpolation
+    _ALLOWED_LOOKUP_FIELDS: ClassVar[dict[str, str]] = {
+        "email": "email",
+        "id": "id",
+    }
+
     @classmethod
     def get(cls, condition: Any) -> "User":
         field, value = condition
-        if field not in {"email", "id"}:
+        column = cls._ALLOWED_LOOKUP_FIELDS.get(field)
+        if column is None:
             raise ValueError(f"Unsupported user lookup field: {field}")
         ph = db.placeholder()
         with db.connection() as connection:
             row = connection.execute(
                 f"SELECT id, email, username, hashed_password, is_active, created_at "
-                f"FROM users WHERE {field} = {ph}",
+                f"FROM users WHERE {column} = {ph}",
                 (value,),
             ).fetchone()
         if row is None:
@@ -197,16 +204,22 @@ class RefreshToken:
             created_at=row["created_at"],
         )
 
+    # Allowlisted column names to prevent SQL injection via field interpolation
+    _ALLOWED_LOOKUP_FIELDS: ClassVar[dict[str, str]] = {
+        "token_hash": "token_hash",
+    }
+
     @classmethod
     def get(cls, condition: Any) -> "RefreshToken":
         field, value = condition
-        if field != "token_hash":
+        column = cls._ALLOWED_LOOKUP_FIELDS.get(field)
+        if column is None:
             raise ValueError(f"Unsupported refresh-token lookup field: {field}")
         ph = db.placeholder()
         with db.connection() as connection:
             row = connection.execute(
                 f"SELECT id, user_id, token_hash, expires_at, revoked, created_at "
-                f"FROM refresh_tokens WHERE token_hash = {ph}",
+                f"FROM refresh_tokens WHERE {column} = {ph}",
                 (value,),
             ).fetchone()
         if row is None:

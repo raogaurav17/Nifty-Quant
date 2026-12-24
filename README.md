@@ -606,6 +606,33 @@ uv run python benchmark_fit_time.py
 
 ---
 
+## Security
+
+### SQL Injection Prevention (Fixed)
+
+The authentication module (`nifty_quant/auth/models.py`) previously constructed SQL queries by interpolating user-supplied field names directly into the query string. While the field values were properly parameterized, the column names were not validated against an allowlist before interpolation, creating a theoretical SQL injection vector if the lookup field ever came from untrusted input.
+
+**Fix applied:** Both `User.get()` and `RefreshToken.get()` now use strict column allowlists (`_ALLOWED_LOOKUP_FIELDS`) that map external field names to explicit, hardcoded database column names. Any field not in the allowlist raises a `ValueError` before query construction.
+
+```python
+# Example: User model allowlist
+_ALLOWED_LOOKUP_FIELDS: ClassVar[dict[str, str]] = {
+    "email": "email",
+    "id": "id",
+}
+
+column = cls._ALLOWED_LOOKUP_FIELDS.get(field)
+if column is None:
+    raise ValueError(f"Unsupported user lookup field: {field}")
+
+# Column name is now guaranteed safe for interpolation
+query = f"SELECT ... FROM users WHERE {column} = {ph}"
+```
+
+This defense-in-depth measure ensures that even if future code paths pass unvalidated field names, the query cannot be manipulated to target arbitrary columns or inject SQL fragments.
+
+---
+
 ## Disclaimer
 
 For educational and research purposes only. Past backtest performance is not indicative of future results. Not financial advice.

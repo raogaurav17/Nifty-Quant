@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ url_for('static', path='styles.css') }}?v=auth-ui-2">
+  <link rel="stylesheet" href="{{ url_for('static', path='styles.css') }}">
 </head>
 <body>
   <div class="page-shell">
@@ -17,12 +17,17 @@
       <div>
         <h1>Nifty-Quant</h1>
       </div>
+      {% if user %}
+      <div class="user-nav">
+        <span class="user-greeting">{{ user.username }}</span>
+        <button type="button" class="logout-btn" id="logoutBtn">Sign out</button>
+      </div>
+      {% endif %}
     </header>
     <main>
       {% block content %}{% endblock %}
     </main>
   </div>
-
 
   <div class="loader-overlay" id="loaderOverlay">
     <div class="loader-content">
@@ -38,7 +43,6 @@
 
     if (form) {
       form.addEventListener('submit', function(e) {
-
         const runInput = form.querySelector('input[name="run"]');
         if (runInput && runInput.value === '1') {
           loaderOverlay.classList.add('active');
@@ -49,7 +53,6 @@
       });
     }
 
-
     window.addEventListener('load', function() {
       loaderOverlay.classList.remove('active');
       if (button) {
@@ -58,6 +61,17 @@
         button.style.cursor = 'pointer';
       }
     });
+
+    const logoutBtn = document.getElementById('logoutBtn');
+    if (logoutBtn) {
+      logoutBtn.addEventListener('click', async () => {
+        try {
+          await fetch('/auth/logout', { method: 'POST' });
+        } finally {
+          window.location.href = '/login';
+        }
+      });
+    }
   </script>
 </body>
 </html>
