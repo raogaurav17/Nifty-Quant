@@ -72,3 +72,40 @@ def test_metrics_downside_volatility():
     # (both can be negative with negative excess returns, so compare if both positive)
     if metrics.sharpe_ratio > 0 and metrics.sortino_ratio > 0:
         assert metrics.sortino_ratio < metrics.sharpe_ratio
+
+
+def test_metrics_sortino_handles_single_and_constant_negative_returns():
+    """Target semi-deviation must remain finite and non-zero for 1 or constant negative days."""
+    dates = pd.date_range("2020-01-01", periods=10, freq="D")
+
+    # Single negative return day (old std(ddof=1) produced NaN)
+    r_single = pd.Series([0.01] * 9 + [-0.02], index=dates)
+    eq_single = 1000.0 * (1.0 + r_single).cumprod()
+    m_single = calculate_metrics(returns=r_single, equity_curve=eq_single, risk_free_rate=0.0)
+    expected_dd = np.sqrt(((-0.02) ** 2) / 10.0) * np.sqrt(252)
+    assert np.isclose(m_single.downside_volatility_annual, expected_dd, rtol=1e-9)
+    assert np.isfinite(m_single.sortino_ratio) and m_single.sortino_ratio > 0
+
+    # Constant negative returns (old std(ddof=1) produced 0.0 -> sortino 0.0)
+    r_const_neg = pd.Series([-0.02] * 5 + [0.03] * 5, index=dates)
+    eq_const_neg = 1000.0 * (1.0 + r_const_neg).cumprod()
+    m_const = calculate_metrics(returns=r_const_neg, equity_curve=eq_const_neg, risk_free_rate=0.0)
+    expected_dd_const = np.sqrt((5 * (-0.02) ** 2) / 10.0) * np.sqrt(252)
+    assert np.isclose(m_const.downside_volatility_annual, expected_dd_const, rtol=1e-9)
+    assert m_const.sortino_ratio > 0
+
+
+def test_metrics_includes_day_zero_return_and_turnover_and_rf():
+    dates = pd.date_range("2020-01-01", periods=252, freq="D")
+    returns = pd.Series([0.10] + [0.0] * 251, index=dates)
+    equity = 1000.0 * (1.0 + returns).cumprod()
+    turnover = pd.Series([1.0] + [0.0] * 251, index=dates)
+
+    m0 = calculate_metrics(returns=returns, equity_curve=equity, risk_free_rate=0.0, initial_capital=1000.0, turnover=turnover)
+    m_rf = calculate_metrics(returns=returns, equity_curve=equity, risk_free_rate=0.065, initial_capital=1000.0, turnover=turnover)
+
+    # Total return must include day-0 +10% gain
+    assert np.isclose(m0.total_return, 0.10, atol=1e-10)
+    assert np.isclose(m0.annualized_turnover, 0.5, atol=1e-10)
+    assert m_rf.risk_free_rate == 0.065
+    assert m_rf.sharpe_ratio < m0.sharpe_ratio

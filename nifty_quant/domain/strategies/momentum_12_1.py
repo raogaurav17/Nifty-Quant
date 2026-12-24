@@ -36,7 +36,10 @@ class Momentum12_1Strategy(Strategy):
     @property
     def min_history_days(self) -> int:
         """Minimum historical price bars required before generating signals."""
-        return max(self.lookback_days + 1, self.vol_lookback_days + 1)
+        return max(
+            self.lookback_days + self.skip_recent_days + 1,
+            self.vol_lookback_days + 1,
+        )
 
     def compute_signals(
         self,
@@ -49,14 +52,17 @@ class Momentum12_1Strategy(Strategy):
         end_idx = len(price_history) - 1 - self.skip_recent_days
         start_idx = end_idx - self.lookback_days
 
-        if start_idx < 0:
+        if start_idx < 0 or end_idx < 0:
             return {}
 
         p_end = price_history.iloc[end_idx]
-        p_start = price_history.iloc[start_idx]
+        p_start = price_history.iloc[start_idx].where(lambda s: s > 0)
+        # Ensure symbol is still actively trading as of `as_of`
+        p_latest = price_history.iloc[-1].where(lambda s: s > 0)
 
-        momentum_scores = (p_end / p_start) - 1.0
-        return momentum_scores.dropna().to_dict()
+        momentum_scores = ((p_end / p_start) - 1.0).where(p_latest.notna())
+        momentum_scores = momentum_scores.replace([float("inf"), float("-inf")], float("nan")).dropna()
+        return {sym: float(val) for sym, val in momentum_scores.items()}
 
     def select_and_weight(
         self,
@@ -65,7 +71,13 @@ class Momentum12_1Strategy(Strategy):
         as_of: pd.Timestamp,
     ) -> pd.Series:
         """Select top-k momentum symbols and compute inverse-volatility weights."""
-        selected = self._momentum_selection(prices=prices, as_of=as_of)
+        selected = self._momentum_selection(
+            prices=prices,
+            daily_returns=daily_returns,
+            as_of=as_of,
+        )
+        if not selected:
+            return pd.Series(0.0, index=prices.columns)
         weights = self._inverse_vol_weights(
             daily_returns=daily_returns,
             symbols=selected,
@@ -77,22 +89,18 @@ class Momentum12_1Strategy(Strategy):
         self,
         prices: pd.DataFrame,
         as_of: pd.Timestamp,
+        daily_returns: pd.DataFrame | None = None,
     ) -> list[str]:
         """Return the top-k tickers ranked by 12-1 momentum."""
-        price_history = prices.loc[:as_of]
+        scores_dict = self.compute_signals(
+            prices=prices,
+            daily_returns=daily_returns if daily_returns is not None else pd.DataFrame(),
+            as_of=as_of,
+        )
+        if not scores_dict:
+            return []
 
-        end_idx = len(price_history) - 1 - self.skip_recent_days
-        start_idx = end_idx - self.lookback_days
-
-        if start_idx < 0:
-            return list(prices.columns)
-
-        p_end = price_history.iloc[end_idx]
-        p_start = price_history.iloc[start_idx]
-
-        momentum_scores = (p_end / p_start) - 1.0
-        momentum_scores = momentum_scores.dropna()
-
+        momentum_scores = pd.Series(scores_dict, dtype=float)
         top_k = min(self.top_k, len(momentum_scores))
         return momentum_scores.nlargest(top_k).index.tolist()
 

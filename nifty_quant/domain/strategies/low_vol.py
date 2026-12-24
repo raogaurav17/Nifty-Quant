@@ -45,13 +45,20 @@ class LowVolatilityStrategy(Strategy):
     ) -> dict[str, float]:
         """Return inverse annualized volatility scores for symbols up to as_of."""
         ret_slice = daily_returns.loc[:as_of].tail(self.lookback_days)
-        if len(ret_slice) < self.lookback_days // 2:
+        min_obs = max(20, self.lookback_days // 2)
+        if len(ret_slice) < min_obs:
             return {}
 
-        vol = ret_slice.std(ddof=1) * np.sqrt(self.DAYS_PER_YEAR)
-        vol = vol.replace(0.0, np.nan)
-        inv_vol = (1.0 / vol).dropna()
-        return inv_vol.to_dict()
+        # Require each symbol to have at least min_obs valid observations and an active price
+        counts = ret_slice.count()
+        vol = ret_slice.std(ddof=1).where(counts >= min_obs) * np.sqrt(self.DAYS_PER_YEAR)
+        vol = vol.where(vol > 0.0)
+        if not prices.empty and as_of in prices.index:
+            active_price = prices.loc[as_of].reindex(vol.index)
+            vol = vol.where(active_price.notna() & active_price.gt(0.0))
+
+        inv_vol = (1.0 / vol).replace([np.inf, -np.inf], np.nan).dropna()
+        return {sym: float(val) for sym, val in inv_vol.items()}
 
     def select_and_weight(
         self,
@@ -60,7 +67,13 @@ class LowVolatilityStrategy(Strategy):
         as_of: pd.Timestamp,
     ) -> pd.Series:
         """Select top_k lowest volatility stocks and compute portfolio weights."""
-        selected = self._low_vol_selection(daily_returns=daily_returns, as_of=as_of)
+        selected = self._low_vol_selection(
+            daily_returns=daily_returns,
+            as_of=as_of,
+            prices=prices,
+        )
+        if not selected:
+            return pd.Series(0.0, index=prices.columns)
         weights = self._inverse_vol_weights(
             daily_returns=daily_returns,
             symbols=selected,
@@ -72,16 +85,19 @@ class LowVolatilityStrategy(Strategy):
         self,
         daily_returns: pd.DataFrame,
         as_of: pd.Timestamp,
+        prices: pd.DataFrame | None = None,
     ) -> list[str]:
         """Return top-k tickers with the lowest trailing realized volatility."""
-        ret_slice = daily_returns.loc[:as_of].tail(self.lookback_days)
-        if len(ret_slice) < self.lookback_days // 2:
-            return list(daily_returns.columns)
+        inv_vols = self.compute_signals(
+            prices=prices if prices is not None else pd.DataFrame(),
+            daily_returns=daily_returns,
+            as_of=as_of,
+        )
+        if not inv_vols:
+            return []
 
-        vol = ret_slice.std(ddof=1) * np.sqrt(self.DAYS_PER_YEAR)
-        vol = vol.dropna()
-
-        # Smallest volatility = highest rank for low-vol anomaly strategy
-        top_k = min(self.top_k, len(vol))
-        return vol.nsmallest(top_k).index.tolist()
+        scores = pd.Series(inv_vols, dtype=float)
+        # Highest inverse volatility = lowest realized volatility
+        top_k = min(self.top_k, len(scores))
+        return scores.nlargest(top_k).index.tolist()
 

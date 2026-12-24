@@ -79,11 +79,13 @@ class Strategy(ABC):
         c_buffer = cash_buffer if cash_buffer is not None else getattr(self, "cash_buffer", 0.05)
 
         ret_slice = daily_returns.loc[:as_of, symbols].tail(lookback)
-        vols = ret_slice.std(ddof=1).replace(0.0, np.nan)
-        inv_vol = (1.0 / vols).fillna(0.0)
+        min_obs = min(len(ret_slice), max(10, lookback // 2))
+        counts = ret_slice.count()
+        vols = ret_slice.std(ddof=1).where(counts >= min_obs).replace(0.0, np.nan)
+        inv_vol = (1.0 / vols).replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
         total = inv_vol.sum()
-        if total == 0.0:
+        if total <= 0.0 or not np.isfinite(total):
             raw_weights = pd.Series(1.0 / len(symbols), index=symbols)
         else:
             raw_weights = inv_vol / total
@@ -105,28 +107,42 @@ class Strategy(ABC):
         weights: pd.Series,
         max_weight: float | None = None,
     ) -> pd.Series:
-        """Iteratively redistribute excess weight from capped positions."""
-        w = weights.copy()
+        """Strictly cap every position at max_weight and redistribute excess to uncapped names.
+
+        If ``max_weight * N < 1.0``, all N names are capped at ``max_weight`` and the
+        unallocated remainder stays in cash rather than relaxing the user's risk cap.
+        """
+        w = weights.copy().astype(float)
         n = len(w)
-        if n <= 1:
+        if n == 0:
             return w
 
         cap = max_weight if max_weight is not None else getattr(self, "max_weight", 0.20)
-        # Prevent degenerate equal-weighting when max_weight <= 1/N
-        effective_cap = max(cap, 1.5 / n) if cap <= (1.0 / n) else cap
+        if cap <= 0.0:
+            return pd.Series(0.0, index=w.index)
+
+        if n == 1:
+            return w.clip(upper=cap)
+
+        # If total capacity (n * cap) cannot absorb 100%, strictly cap without breaching max_weight
+        if cap * n <= 1.0 + 1e-12:
+            if cap * n < 1.0 - 1e-12:
+                return w.clip(upper=cap)
+            # Exact boundary (cap == 1/n): redistribute excess up to cap
+            return pd.Series(cap, index=w.index)
 
         for _ in range(100):
-            over = w > effective_cap
+            over = w > cap + 1e-12
             under = ~over
             if not over.any():
                 break
-            excess = (w[over] - effective_cap).sum()
-            w[over] = effective_cap
+            excess = (w[over] - cap).sum()
+            w[over] = cap
             if under.any() and w[under].sum() > 0:
                 w[under] += excess * (w[under] / w[under].sum())
             else:
                 break
-        return w
+        return w.clip(upper=cap)
 
     def _apply_vol_target(
         self,
@@ -142,16 +158,30 @@ class Strategy(ABC):
         target_vol = target_annual_vol if target_annual_vol is not None else getattr(self, "target_annual_vol", 0.10)
 
         ret_slice = daily_returns.loc[:as_of, symbols].tail(lookback)
-        cov = ret_slice.cov()
+        min_periods = min(len(ret_slice), max(5, lookback // 4))
+        cov = ret_slice.cov(min_periods=min_periods)
 
-        w_vec = weights.reindex(symbols, fill_value=0.0).values
-        port_var = float(w_vec @ cov.values @ w_vec)
+        # Guard against NaN entries in sparse covariance matrices:
+        # fill missing off-diagonals with 0.0 and fall back to median variance on missing diagonals.
+        cov_values = cov.reindex(index=symbols, columns=symbols).to_numpy(dtype=float, copy=True)
+        diag = np.diag(cov_values)
+        valid_diag = diag[np.isfinite(diag) & (diag > 0.0)]
+        if len(valid_diag) == 0:
+            return weights
+        fallback_var = float(np.median(valid_diag))
+        cov_values = np.where(np.isfinite(cov_values), cov_values, 0.0)
+        for idx in range(len(symbols)):
+            if cov_values[idx, idx] <= 0.0:
+                cov_values[idx, idx] = fallback_var
 
-        if port_var <= 0.0:
+        w_vec = weights.reindex(symbols, fill_value=0.0).to_numpy(dtype=float)
+        port_var = float(w_vec @ cov_values @ w_vec)
+
+        if not np.isfinite(port_var) or port_var <= 0.0:
             return weights
 
-        port_daily_vol = np.sqrt(port_var)
-        target_daily_vol = target_vol / np.sqrt(self.DAYS_PER_YEAR)
+        port_daily_vol = float(np.sqrt(port_var))
+        target_daily_vol = target_vol / float(np.sqrt(self.DAYS_PER_YEAR))
 
         scalar = min(target_daily_vol / port_daily_vol, 1.0)
         return weights * scalar

@@ -71,6 +71,7 @@ class BacktestConfig:
     start_date: str
     end_date: str | None
     rebalance_every: int = 21   # trading days between rebalances
+    execution_timing: str = "close"  # "close" (T close) or "next_open" (T+1 open)
 
 
 @dataclass(frozen=True)
