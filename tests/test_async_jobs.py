@@ -13,7 +13,10 @@ from nifty_quant.web.app import app
 
 
 @pytest.fixture(autouse=True)
-def setup_test_auth_db(tmp_path):
+def setup_test_auth_db(tmp_path, monkeypatch):
+    monkeypatch.delenv("DEMO_USER_EMAIL", raising=False)
+    monkeypatch.delenv("DEMO_USER_PASSWORD", raising=False)
+    monkeypatch.delenv("DEMO_USER_USERNAME", raising=False)
     init_db(str(tmp_path / "test_jobs.db"))
 
 

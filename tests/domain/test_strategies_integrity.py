@@ -48,6 +48,15 @@ def test_weight_cap_never_silently_exceeds_max_weight():
     assert np.isclose(float(capped_strict.sum()), 0.50)
 
 
+def test_weight_cap_preserves_inverse_vol_differentiation():
+    strat = ARIMAStrategy(top_k=10, max_weight=0.20)
+    raw = pd.Series([0.25, 0.15, 0.10, 0.08, 0.07, 0.07, 0.07, 0.07, 0.07, 0.07])
+    capped = strat._apply_weight_cap(raw)
+
+    assert capped.iloc[0] == 0.20
+    assert len(set(capped)) > 1  # Weights are not all flattened to the same equal value
+
+
 def test_vol_target_survives_nan_covariance():
     dates = pd.date_range("2023-01-01", periods=70, freq="B")
     rng = np.random.default_rng(7)

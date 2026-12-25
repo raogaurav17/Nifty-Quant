@@ -22,8 +22,11 @@ from nifty_quant.auth.service import (
 
 
 @pytest.fixture(autouse=True)
-def fresh_db(tmp_path: Path):
-    """Ensure every test gets an empty in-memory database."""
+def fresh_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Ensure every test gets an empty SQLite database isolated from .env.local."""
+    monkeypatch.delenv("DEMO_USER_EMAIL", raising=False)
+    monkeypatch.delenv("DEMO_USER_PASSWORD", raising=False)
+    monkeypatch.delenv("DEMO_USER_USERNAME", raising=False)
     db_path = str(tmp_path / "test_auth.db")
     init_db(db_path)
     yield
