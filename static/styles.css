@@ -1107,6 +1107,7 @@ body {
     radial-gradient(circle at 100% 10%, rgba(84, 111, 128, 0.11), transparent 24rem),
     linear-gradient(145deg, var(--bg), var(--bg-2));
   line-height: 1.45;
+  overflow-x: hidden;
 }
 
 .page-shell {
@@ -1181,6 +1182,16 @@ select.select-input,
   border-color: var(--stroke-strong);
   color: var(--text);
   border-radius: var(--radius-md);
+}
+
+select.select-input {
+  appearance: none;
+  padding-right: 38px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b4c0c2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 16px;
 }
 
 input:hover,
@@ -1301,23 +1312,21 @@ select.select-input:focus,
   font-size: clamp(0.85rem, 12cqw, 1.25rem);
 }
 
-.metric-chip:nth-child(1),
-.metric-chip:nth-child(2) {
-  border-color: rgba(114, 214, 172, 0.3);
+.metric-chip.chip-positive {
+  border-color: rgba(114, 214, 172, 0.34);
   background: rgba(114, 214, 172, 0.08);
 }
 
-.metric-chip:nth-child(1) strong,
-.metric-chip:nth-child(2) strong {
+.metric-chip.chip-positive strong {
   color: var(--positive);
 }
 
-.metric-chip:nth-child(5) {
-  border-color: rgba(255, 143, 155, 0.3);
+.metric-chip.chip-negative {
+  border-color: rgba(255, 143, 155, 0.34);
   background: rgba(255, 143, 155, 0.08);
 }
 
-.metric-chip:nth-child(5) strong {
+.metric-chip.chip-negative strong {
   color: var(--danger);
 }
 
@@ -2006,7 +2015,7 @@ select.select-input:focus,
 
 .analytics-svg {
   width: 100%;
-  height: 230px;
+  height: 250px;
   display: block;
   border-radius: 12px;
   background: rgba(5, 9, 10, 0.24);
@@ -2093,4 +2102,35 @@ select.select-input:focus,
   .signal-kpi-rail {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
+}
+
+/* ── Browser Verification Polish Fixes ── */
+.field-stack {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+.holdings-panel {
+  align-self: start;
+}
+
+.rolling-chart-frame {
+  padding-left: 56px;
+}
+
+.rolling-chart-frame svg {
+  height: 220px;
+}
+
+.rolling-y-axis {
+  top: 10px;
+  height: 200px;
+  line-height: 1;
+}
+
+.rolling-chart-footer {
+  display: flex;
+  justify-content: space-between;
+  margin-left: 0;
 }
