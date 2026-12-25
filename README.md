@@ -9,21 +9,16 @@ A systematic, **multi-strategy** backtesting framework for the NSE NIFTY 50 univ
 
 ## Features
 
-- **Strategy Plugin System** — each strategy lives in its own file; swap with a single CLI flag or dropdown selector.
-- **Survivorship Bias-Free Dynamic Universe** — tracks official semi-annual NSE reconstitutions and corporate actions (2019–2026). On each rebalance date, evaluates and trades only stocks that were genuine index constituents on that date, and triggers immediate exit when a held stock leaves the index or delists.
+- **Decoupled Alpha & Portfolio Architecture** — `AlphaModel` (signal scoring) is cleanly decoupled from `PortfolioConstructor` (`conf/portfolio/*.yaml`) via `ComposedStrategy`. Run controlled ablations across **5 built-in constructors** (`equal_weight`, `inverse_vol`, `signal_tilted`, `min_variance`, `risk_parity`) with pure-NumPy analytical **Ledoit-Wolf shrinkage** / EWMA covariance and **turnover controls** (rank-based hysteresis `buffer_k` and trade deadband `min_trade_delta`).
+- **Pre-Backtest & Embedded Signal Lab (`SignalAnalyzer`)** — persists full rebalance signal panels (`date × symbol`) to compute **Spearman Rank IC**, Pearson IC, **ICIR**, t-stat, hit rate, **multi-horizon IC decay** (`1d / 5d / 10d / 21d / 63d`), **Q1–Q5 quintile return spreads & monotonicity**, lag-1 **rank autocorrelation**, and **cross-signal correlation matrices** via CLI (`python -m nifty_quant.research.signals`), Python API, or Web UI (`POST /api/signals/compare`).
+- **Integrated Dual Benchmarks & Deep Diagnostics** — compares every backtest against both a configurable market benchmark (default **`NIFTYBEES.NS`** TRI proxy, or `^NSEI`) and a zero-download **Dynamic Equal-Weight NIFTY 50** baseline (with automatic fallback on ticker failure). Computes **Alpha, Beta, Tracking Error, Information Ratio, Up/Down Capture, Active Share**, **Tail Risk** (Skew, Excess Kurtosis, 95%/99% CVaR, Ulcer Index), **Top-5 Drawdown Episodes**, **Rolling 6M Stability**, **Monthly Return Heatmap**, and **Gross-to-Net Cost/Cash Attribution**.
+- **Library-First Python Research API** — Hydra-free `nifty_quant.research` (`run_backtest`, `analyze_signal`, `compare_signals`) safe for Jupyter notebooks and parallel parameter loops.
+- **Survivorship Bias-Free Dynamic Universe** — tracks official semi-annual NSE reconstitutions and corporate actions (2019–2026), triggering immediate exit when a held stock leaves the index or delists.
 - **Research-Grade Simulation Accounting** — dynamically sizes pre-evaluation warmup windows and excludes warmup bars from returns/metrics; models true **share-drifting weights** between rebalances with drift-inclusive turnover and NAV-scaled costs; supports both **Close (`T`)** and **Next Open (`T+1`)** execution using split/dividend-adjusted OHLCV.
-- **Data Coverage & Integrity Audit** — every run emits a `DataAudit` summary reporting loaded vs. expected constituents, missing/delisted symbols, bounded interior stale-price fills, execution timing, and explicit warnings if `start_date` precedes the verified March 2019 reconstitution timeline.
+- **Data Coverage & Integrity Audit** — every run emits a `DataAudit` summary reporting loaded vs. expected constituents, missing/delisted symbols, bounded interior stale-price fills, execution timing, benchmark fallbacks, and explicit warnings if `start_date` precedes the verified March 2019 reconstitution timeline.
 - **Calibrated Risk Metrics** — wires `conf/metrics/standard.yaml` (`Rf = 6.50%`, 252 trading days), target semi-deviation Sortino ratio, and annualized one-way turnover consistently across CLI, dashboard, and `benchmark.py`.
-- **Low-Volatility Anomaly** — ranks universe constituents by trailing realized volatility and weights top-K lowest-risk stocks.
-- **Momentum 12-1** — classic cross-sectional momentum with inverse-vol sizing and recent-month skip.
-- **AR(p) / ARIMA Signal** — vectorised autoregressive return forecast (batched numpy OLS, ~23,000× faster than MLE) with configurable multi-step `forecast_horizon`.
 - **Corporate-Action-Safe Interval Data Cache** — stores full OHLCV per symbol, uses inclusive date boundaries, checks overlapping stitch anchors to auto-refresh full symbol history on retroactive split/dividend restatements, and avoids freezing incomplete intraday `date.today()` bars.
-- **Async Compute & Job Queue** — background thread execution (`JobManager`) decoupled from web request loops, with thread-safe Hydra config composition.
-- **Real-Time Progress Streaming** — WebSockets (`/ws/backtest/{job_id}`) and REST API (`/api/backtest/...`) stream live backtest progress bars & status updates.
-- **Inverse Volatility Sizing** — positions balanced by 60-day rolling σ, strictly capped at `max_weight` per stock with NaN-safe covariance volatility targeting.
-- **Realistic Cost Modelling** — brokerage + slippage applied on actual current portfolio NAV and drifted rebalance turnover.
-- **Hydra Configuration** — every parameter (strategy, universe, dates, execution timing, risk-free rate, capital, costs) overrideable from CLI or web UI.
-- **Web Dashboard** — FastAPI + Jinja2 + WebSocket interface with dynamic strategy selectors, Phase 1 research controls, live data audit diagnostics, and XSS-safe DOM rendering.
+- **3-Tab Interactive Research Web Workbench** — FastAPI + Jinja2 + WebSocket UI with **Overview & Benchmarks** (multi-line Equity + Underwater Drawdown), **Signal Lab** (IC Decay, Quintiles, Compare All Signals), and **Attribution & Stability** (Rolling 6M, Monthly Heatmap, Top-5 Drawdowns, Gross→Net drag) rendered via zero-dependency SVGs (`document.createElementNS`) and XSS-safe DOM APIs.
 
 ---
 
@@ -46,6 +41,31 @@ All strategy runs below use the exact same warmup-free evaluation window (**2022
 
 > **Data Audit Note:** 58 of 60 expected dynamic NIFTY 50 constituents loaded from Yahoo Finance over 2022–2026 (`HDFC.NS` and `LTIM.NS` returned no Yahoo data and are surfaced in `DataAudit.warnings`). Notice also that `^NSEI` is a Price Return Index (ex-dividends), whereas `NIFTYBEES.NS` approximates NIFTY 50 Total Return (TRI). Results include brokerage and slippage costs. Not financial advice.
 
+### Portfolio Constructor Ablation (`momentum_12_1`, 2022–2026 vs. `NIFTYBEES.NS`)
+
+Decoupling alpha generation from `conf/portfolio/*.yaml` enables controlled ablations holding the exact same `momentum_12_1` signal constant (Ledoit-Wolf shrinkage vol-target `10%`, `Rf = 6.50%`):
+
+| Portfolio Constructor | Total Return | Annual Return | Ann. Vol | Sharpe | Max DD | Turnover p.a. | Alpha p.a. | Beta | Info Ratio | Active Share (EW) | Cost Drag |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `equal_weight` | +46.89% | +8.20% | 11.70% | +0.18 | **−17.11%** | 260.7% | −0.02% | 0.72 | −0.10 | 79.8% | 45.2 bps/yr |
+| **`inverse_vol`** | **+51.57%** | **+8.90%** | **11.61%** | **+0.23** | −18.71% | 278.0% | **+0.60%** | 0.72 | **−0.03** | 79.8% | 48.6 bps/yr |
+| `inverse_vol` (`buffer_k=15`) | +31.21% | +5.73% | 11.63% | −0.02 | −24.65% | **174.3%** | −2.37% | 0.73 | −0.40 | 79.9% | **29.5 bps/yr** |
+| `signal_tilted` (`temp=0.5`) | +35.29% | +6.39% | 11.86% | +0.03 | −17.42% | 258.9% | −1.62% | 0.70 | −0.28 | 79.8% | 44.2 bps/yr |
+| `min_variance` (SLSQP) | +48.87% | +8.50% | 11.63% | +0.20 | −24.32% | 386.7% | +0.29% | 0.70 | −0.07 | 83.2% | 67.4 bps/yr |
+| `risk_parity` (ERC) | +49.14% | +8.54% | 11.67% | +0.20 | −19.84% | 286.6% | +0.28% | 0.72 | −0.07 | 79.8% | 49.9 bps/yr |
+
+### Cross-Signal Diagnostics (21d Horizon, 2022–2026)
+
+Generated via `uv run python -m nifty_quant.research.signals --compare --start 2022-01-01 --end 2026-12-23`:
+
+| Signal | Mean Rank IC (21d) | ICIR | Hit Rate | Q5 − Q1 Spread (p.a.) | Monotonicity | Rank Autocorr (lag 1) |
+|---|---|---|---|---|---|---|
+| `momentum_12_1` | −0.0236 | −0.105 | 41.4% | **+1.00%** | −0.20 | +0.884 |
+| `low_vol` | −0.0115 | −0.050 | **46.6%** | −8.16% | −0.60 | **+0.977** |
+| `arima` | −0.0487 | −0.297 | 41.4% | −10.50% | −0.70 | +0.204 |
+
+Pairwise cross-sectional Spearman rank correlations: `arima ↔ low_vol = +0.003`, `low_vol ↔ momentum_12_1 = −0.115`, `arima ↔ momentum_12_1 = +0.164`.
+
 ---
 
 ## Model Fitting Micro-Benchmark
@@ -66,65 +86,65 @@ uv run python benchmark_fit_time.py
 
 ---
 
-## Strategies
+## Strategies & Portfolio Constructors
+
+Signal generation (`conf/strategy/*.yaml`) is decoupled from portfolio sizing (`conf/portfolio/*.yaml`). Legacy `strategy.top_k=...` / `strategy.max_weight=...` CLI overrides are automatically translated to `portfolio.*` with a deprecation log.
 
 ### `low_vol`
 
-Ranks all NIFTY 50 stocks by their trailing realized return volatility, selecting the top-10 lowest-volatility stocks to capture the Low-Volatility Anomaly. Positions are weighted inversely to realized volatility.
+Ranks NIFTY 50 stocks by trailing realized return volatility (higher inverse volatility = lower risk).
 
 ```yaml
 # conf/strategy/low_vol.yaml
 name: low_vol
-lookback_days: 252      # Trailing days to measure return volatility
-top_k: 10
-vol_lookback_days: 60
-max_weight: 0.20
-cash_buffer: 0.05
-target_annual_vol: 0.10
+lookback_days: 252
 ```
 
 ### `momentum_12_1`
 
-Ranks all NIFTY 50 stocks by their 12-month total return, skipping the most-recent month to avoid short-term reversal. Selects top-10 and weights inversely to realised volatility.
+Ranks NIFTY 50 stocks by 12-month total return, skipping the most recent month to avoid short-term reversal.
 
 ```yaml
 # conf/strategy/momentum_12_1.yaml
 name: momentum_12_1
-lookback_days: 252      # 12-month return window
-skip_recent_days: 21    # skip last month (reversal avoidance)
-top_k: 10
-vol_lookback_days: 60
-max_weight: 0.20
-cash_buffer: 0.05
-target_annual_vol: 0.10
+lookback_days: 252
+skip_recent_days: 21
 ```
 
 ### `arima`
 
-Fits an AR(p) model on each stock's log-return history (excluding sparse/pre-IPO tickers rather than filling missing returns with zero), computes a cumulative `forecast_horizon`-step return forecast, and selects the top-k stocks with the highest **positive** forecast.
+Fits an AR(p) model on each stock's log-return history (excluding sparse/pre-IPO tickers rather than filling missing returns with zero), computes a cumulative `forecast_horizon`-step return forecast, and selects symbols with positive expected return forecasts.
 
 Two fitting methods:
 
 | `method` | Engine | Speed | Notes |
 |---|---|---|---|
-| `ols` (default) | Batched numpy einsum + solve | ~0.35 ms / step (~23,000× faster) | Pure AR(p); supports iterated multi-step `forecast_horizon` |
+| `ols` (default) | Batched numpy einsum + solve | ~0.20–0.35 ms / step (~23,000× faster) | Pure AR(p); supports iterated multi-step `forecast_horizon` |
 | `mle` | statsmodels ARIMA(p,d,q) | ~8.1 s / step | Full ARIMA with MA terms |
 
 ```yaml
 # conf/strategy/arima.yaml
 name: arima
-method: ols          # ols (fast) or mle (statsmodels, slow)
-arima_p: 2           # AR lag order
-arima_d: 0           # integration order (mle only)
-arima_q: 0           # MA order (mle only)
-fit_window: 60       # trading days of history fed to model
-forecast_horizon: 1  # cumulative forward trading days to forecast (e.g. 1 or 21)
-top_k: 10
-vol_lookback_days: 60
-max_weight: 0.20
-cash_buffer: 0.05
-target_annual_vol: 0.10
+method: ols
+arima_p: 2
+arima_d: 0
+arima_q: 0
+fit_window: 60
+forecast_horizon: 1
+max_workers: 4
 ```
+
+### Portfolio Constructors (`conf/portfolio/*.yaml`)
+
+All 5 constructors share rank hysteresis (`buffer_k`), weight deadband (`min_trade_delta`), strict `max_weight` caps, `cash_buffer`, and Ledoit-Wolf / EWMA / Sample covariance volatility targeting:
+
+| Config | Method | Description |
+|---|---|---|
+| `portfolio=equal_weight` | `equal_weight` | Equal `1/K` raw weights (baseline to isolate selection alpha) |
+| `portfolio=inverse_vol` | `inverse_vol` | Inverse trailing realized volatility (default) |
+| `portfolio=signal_tilted` | `signal_tilted` | Winsorized (±3σ) cross-sectional z-score softmax tilt (`temperature`) |
+| `portfolio=min_variance` | `min_variance` | Long-only Minimum Variance via SLSQP over shrinkage covariance |
+| `portfolio=risk_parity` | `risk_parity` | Long-only Equal Risk Contribution (ERC) via SLSQP over shrinkage covariance |
 
 ---
 
@@ -138,27 +158,43 @@ cd Nifty-Quant
 uv sync
 ```
 
-### Run a backtest
+### Run a backtest & Signal Lab
 
 ```bash
-# Run Momentum 12-1 with Survivorship Bias-Free Dynamic Universe (stock advisor CLI)
-uv run python main.py strategy=momentum_12_1
+# Run Momentum 12-1 with Risk Parity, rank hysteresis (buffer_k=15), and NIFTYBEES TRI benchmark
+uv run python main.py strategy=momentum_12_1 portfolio=risk_parity portfolio.buffer_k=15 benchmark=niftybees
 
-# Run compact backtest metrics CLI with Next-Open (T+1) execution
-uv run python -m nifty_quant.main strategy=momentum_12_1 backtest.execution_timing=next_open
+# Run compact backtest metrics CLI with Next-Open (T+1) execution and Min-Variance
+uv run python -m nifty_quant.main strategy=momentum_12_1 portfolio=min_variance backtest.execution_timing=next_open
 
-# Run Low-Volatility strategy with custom risk-free rate and rebalance cadence
-uv run python main.py strategy=low_vol backtest.rebalance_every=21 metrics.risk_free_rate=0.065
+# Run Standalone Signal Lab (IC decay across 1d/5d/10d/21d/63d & Q1-Q5 quintiles)
+uv run python -m nifty_quant.research.signals --strategy momentum_12_1 --start 2022-01-01
 
-# Run ARIMA with 21-day multi-step horizon matching monthly holding period
-uv run python main.py strategy=arima strategy.arima_p=2 strategy.forecast_horizon=21
+# Compare ALL registered alpha signals & print cross-signal Spearman correlation matrix
+uv run python -m nifty_quant.research.signals --compare --start 2022-01-01
 
-# Override dates and capital
-uv run python main.py backtest.start_date=2022-01-01 backtest.initial_capital=500000
-
-# Compare against NIFTY 50 Price Return (^NSEI) or Total Return proxy (NIFTYBEES.NS)
-uv run python benchmark.py --start 2022-01-01 --rf 0.065
+# Standalone NIFTY 50 benchmark comparison (^NSEI Price Return or NIFTYBEES.NS TRI proxy)
 uv run python benchmark.py --ticker NIFTYBEES.NS --start 2022-01-01 --rf 0.065
+```
+
+### Python Research API (Notebooks & Scripts)
+
+```python
+from nifty_quant.research import run_backtest, analyze_signal, compare_signals
+
+# Hydra-free programmatic backtest with full diagnostics & signal panel
+snap = run_backtest(
+    strategy="momentum_12_1",
+    portfolio="risk_parity",
+    benchmark="niftybees",
+    start_date="2022-01-01",
+    portfolio_params={"top_k": 10, "buffer_k": 15, "min_trade_delta": 0.01},
+)
+print(snap.metrics, snap.diagnostics.active_vs_primary, snap.signal_diagnostics)
+
+# Evaluate raw alpha signals & pairwise rank correlations without portfolio simulation
+cmp = compare_signals(start_date="2022-01-01", sample_every=21)
+print(cmp.correlation_matrix)
 ```
 
 ### Launch the web dashboard
@@ -252,49 +288,41 @@ is exposed, rotate the Neon database password before using the deployment.
 Nifty-Quant/
 ├── conf/                              # Hydra config files
 │   ├── config.yaml                    # Root config (assembles all modules)
-│   ├── backtest/monthly.yaml          # Date range and capital
-│   ├── data/yahoo.yaml                # Data provider
+│   ├── backtest/monthly.yaml          # Date range, cadence, execution_timing
+│   ├── benchmark/                     # niftybees.yaml, nifty50_pr.yaml, equal_weight.yaml
+│   ├── data/yahoo.yaml                # Data provider & cache settings
 │   ├── execution/india_equities.yaml  # Brokerage + slippage
-│   ├── portfolio/inverse_vol.yaml     # Sizing parameters
-│   ├── strategy/
-│   │   ├── arima.yaml                 # AR/ARIMA strategy config
-│   │   ├── low_vol.yaml               # Low-Volatility strategy config
-│   │   └── momentum_12_1.yaml         # Momentum strategy config
+│   ├── metrics/standard.yaml          # Risk-free rate (6.5%) & annualization (252)
+│   ├── portfolio/                     # equal_weight, inverse_vol, signal_tilted, min_variance, risk_parity
+│   ├── strategy/                      # Signal-only configs: arima, low_vol, momentum_12_1
 │   ├── universe/
 │   │   ├── nifty50.yaml               # Dynamic universe config (survivorship bias-free)
 │   │   ├── nifty50_dynamic.yaml       # Alias config (same timeline, different name)
 │   │   └── nifty50_timeline.json      # Verified historical reconstitutions (2019-2026)
 ├── nifty_quant/
-│   ├── main.py                        # CLI entry point
+│   ├── main.py                        # Compact backtest CLI entry point
 │   ├── application/
-│   │   ├── backtest_runner.py         # Orchestration layer
-│   │   └── job_manager.py             # Async job queue & worker thread pool
-│   ├── bootstrap/config_schema.py     # Config validation
+│   │   ├── backtest_runner.py         # Orchestration & Hydra-free execute_backtest_config
+│   │   └── job_manager.py             # Async job queue (backtests + signal comparison)
+│   ├── bootstrap/config_schema.py     # Config dataclasses
 │   ├── domain/
-│   │   ├── backtest/engine.py         # Strategy-agnostic engine with dynamic constituent filtering
-│   │   ├── strategies/
-│   │   │   ├── base.py                # Strategy ABC
-│   │   │   ├── arima.py               # AR/ARIMA implementation
-│   │   │   ├── low_vol.py             # Low-Volatility implementation
-│   │   │   ├── momentum_12_1.py       # Momentum 12-1 implementation
-│   │   │   └── registry.py            # Factory decorator: name → Strategy instance
-│   │   ├── universe/
-│   │   │   ├── dynamic_universe.py    # Time-aware constituent resolver with interval bisection
-│   │   │   └── factory.py             # Universe provider builder (always dynamic)
-│   │   ├── metrics.py                 # Performance metrics
-│   │   └── models.py                  # BacktestResult dataclass
+│   │   ├── backtest/engine.py         # Share-drifting engine persisting signal_panel & gross_returns
+│   │   ├── benchmarks.py              # Dual benchmarks (NIFTYBEES/ticker + Dynamic Equal-Weight)
+│   │   ├── diagnostics.py             # Active/tail metrics, drawdowns, rolling, heatmap, attribution
+│   │   ├── portfolio/                 # Covariance shrinkage + 5 PortfolioConstructor models + registry
+│   │   ├── signals/                   # SignalAnalyzer (IC decay, quintiles, rank correlation)
+│   │   ├── strategies/                # AlphaModel, ComposedStrategy, momentum_12_1, low_vol, arima
+│   │   ├── universe/                  # DynamicUniverseProvider + factory
+│   │   ├── metrics.py                 # Performance metrics (Rf-aware Sharpe, semi-dev Sortino)
+│   │   └── models.py                  # BacktestResult & DataAudit dataclasses
+│   ├── research/
+│   │   ├── api.py                     # Hydra-free run_backtest(), analyze_signal(), compare_signals()
+│   │   └── signals.py                 # Standalone Signal Lab CLI (python -m nifty_quant.research.signals)
 │   ├── infrastructure/
-│   │   ├── data/
-│   │   │   ├── cached_price_repository.py # Interval-aware caching decorator
-│   │   │   ├── date_intervals.py          # Date interval math & registry
-│   │   │   ├── local_price_store.py       # Consolidated per-symbol storage manager
-│   │   │   └── yahoo_price_repository.py  # Upstream Yahoo Finance client
+│   │   ├── data/                      # CachedPriceRepository, LocalPriceStore, YahooPriceRepository
 │   │   └── execution/india_equities.py
-│   ├── interfaces/
-│   │   ├── execution_model.py         # Execution cost interface
-│   │   ├── price_repository.py        # Historical price access interface
-│   │   └── universe_provider.py       # Universe constituent interface
-│   └── web/app.py                     # FastAPI dashboard, REST & WebSocket API
+│   ├── interfaces/                    # ExecutionModel, PriceRepository, UniverseProvider ABCs
+│   └── web/app.py                     # FastAPI 3-tab workbench, REST (/api/backtest, /api/signals) & WS
 ├── data/                              # Local data storage (gitignored)
 │   └── cache/
 │       ├── intervals.json             # Registry of downloaded date ranges per symbol
@@ -345,16 +373,19 @@ uv run python main.py strategy=my_strategy
 
 ## Configuration Reference
 
-### `conf/config.yaml` — active strategy and module selection
+### `conf/config.yaml` — active strategy, portfolio, benchmark, and module selection
 
 ```yaml
 defaults:
-  - strategy: low_vol   # ← change to: momentum_12_1 or arima
-  - portfolio: inverse_vol
+  - strategy: momentum_12_1   # low_vol | momentum_12_1 | arima
+  - portfolio: inverse_vol    # equal_weight | inverse_vol | signal_tilted | min_variance | risk_parity
+  - benchmark: niftybees      # niftybees | nifty50_pr | equal_weight
   - backtest: monthly
-  - universe: nifty50   # ← survivorship bias-free dynamic universe
+  - universe: nifty50         # survivorship bias-free dynamic universe
   - data: yahoo
   - execution: india_equities
+  - metrics: standard
+  - runtime: default
 ```
 
 ### `conf/universe/nifty50.yaml` — survivorship bias-free universe
