@@ -186,7 +186,12 @@ def main() -> None:
     print()
     print("  PORTFOLIO SUMMARY")
     print("-" * 44)
+    portfolio_cfg = config.get("portfolio") or {}
+    port_method = str(portfolio_cfg.get("method", "inverse_vol"))
+    buffer_k = portfolio_cfg.get("buffer_k")
+    min_delta = float(portfolio_cfg.get("min_trade_delta", 0.0) or 0.0)
     print(f"  Strategy          : {strategy_name}")
+    print(f"  Portfolio model   : {port_method} (top_k={portfolio_cfg.get('top_k', 10)}, buffer_k={buffer_k or 'off'}, deadband={min_delta:.1%})")
     if snapshot.universe and snapshot.universe.is_dynamic:
         active_today = len(snapshot.universe.get_constituents(date.today()))
         tag = (
@@ -221,6 +226,34 @@ def main() -> None:
     if m.calmar_ratio is not None:
         print(f"  Calmar ratio      : {m.calmar_ratio:>8.2f}")
     print(f"  Turnover (p.a.)   : {m.annualized_turnover:>8.2%}")
+
+    if snapshot.diagnostics is not None:
+        diag = snapshot.diagnostics
+        act = diag.active_vs_primary
+        act_ew = diag.active_vs_equal_weight
+        attr = diag.attribution
+        print()
+        print(f"  BENCHMARK & ATTRIBUTION  (vs {act.benchmark_label})")
+        print("-" * 54)
+        print(f"  Benchmark return  : {diag.primary_benchmark.metrics.total_return:>+.2%} ({diag.primary_benchmark.metrics.annual_return:>+.2%} p.a.)")
+        print(f"  Alpha / Beta      : {act.alpha_annual:>+.2%} p.a.  /  {act.beta:.2f}")
+        print(f"  Info Ratio / TE   : {act.information_ratio:>+.2f}  /  {act.tracking_error_annual:.2%}")
+        print(f"  Up / Down Capture : {act.up_capture:.2f}x  /  {act.down_capture:.2f}x")
+        if act_ew.active_share is not None:
+            print(f"  Active Share (EW) : {act_ew.active_share:.1%}")
+        print(f"  Gross -> Net      : {attr.gross_total_return:>+.2%} -> {attr.net_total_return:>+.2%}  (cost drag: {attr.cost_drag_annual_bps:.1f} bps/yr)")
+        print(f"  Avg Invested/Cash : {attr.avg_invested_weight:.1%} / {attr.avg_cash_weight:.1%}")
+
+    if snapshot.signal_diagnostics is not None and snapshot.signal_diagnostics.n_rebalances > 0:
+        sd = snapshot.signal_diagnostics
+        primary_ic = next((h for h in sd.ic_by_horizon if h.horizon_days == sd.primary_horizon), None)
+        print()
+        print(f"  SIGNAL QUALITY  ({sd.primary_horizon}d horizon, {sd.n_rebalances} rebalances)")
+        print("-" * 54)
+        if primary_ic is not None:
+            print(f"  Rank IC / ICIR    : {primary_ic.mean_rank_ic:>+.4f}  /  {primary_ic.rank_icir:>+.3f}  (hit {primary_ic.hit_rate:.1%})")
+        print(f"  Q5 - Q1 Spread    : {sd.long_short_spread_annual:>+.2%} p.a.  (monotonicity: {sd.quintile_monotonicity:>+.2f})")
+        print(f"  Rank Autocorr     : {sd.mean_rank_autocorrelation:>+.3f}")
 
     # Evaluation period (warmup already excluded)
     print()

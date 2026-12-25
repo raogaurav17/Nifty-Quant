@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dataclass_replace
 from datetime import date, timedelta
 import logging
 import os
@@ -14,8 +14,17 @@ from omegaconf import DictConfig, OmegaConf
 import pandas as pd
 
 from nifty_quant.domain.backtest.engine import BacktestEngine
+from nifty_quant.domain.benchmarks import (
+    build_equal_weight_benchmark,
+    load_ticker_benchmark,
+)
+from nifty_quant.domain.diagnostics import (
+    BacktestDiagnostics,
+    build_backtest_diagnostics,
+)
 from nifty_quant.domain.metrics import PerformanceMetrics, calculate_metrics
 from nifty_quant.domain.models import BacktestResult, DataAudit
+from nifty_quant.domain.signals import DEFAULT_HORIZONS, SignalAnalyzer, SignalDiagnostics
 from nifty_quant.domain.strategies.base import Strategy
 from nifty_quant.domain.strategies.registry import (
     PORTFOLIO_SIZING_KEYS,
@@ -25,6 +34,7 @@ from nifty_quant.domain.universe.factory import build_universe
 from nifty_quant.infrastructure.data.cached_price_repository import CachedPriceRepository
 from nifty_quant.infrastructure.data.yahoo_price_repository import YahooPriceRepository
 from nifty_quant.infrastructure.execution.india_equities import IndiaEquitiesExecutionModel
+from nifty_quant.interfaces.price_repository import PriceRepository
 from nifty_quant.interfaces.universe_provider import UniverseProvider
 
 logger = logging.getLogger(__name__)
@@ -33,7 +43,7 @@ _HYDRA_LOCK = threading.RLock()
 
 @dataclass(frozen=True)
 class BacktestSnapshot:
-    """Immutable view model snapshot containing backtest outputs, metrics, and visualization data."""
+    """Immutable view model snapshot containing backtest outputs, metrics, diagnostics, and chart data."""
 
     config: dict[str, Any]
     result: BacktestResult
@@ -52,6 +62,8 @@ class BacktestSnapshot:
     strategy: Strategy | None = None
     universe: UniverseProvider | None = None
     data_audit: DataAudit | None = None
+    signal_diagnostics: SignalDiagnostics | None = None
+    diagnostics: BacktestDiagnostics | None = None
 
 
 def _parse_date(value: str | None) -> date | None:
@@ -187,60 +199,55 @@ def _build_recent_trades(result: BacktestResult) -> list[dict[str, Any]]:
     ]
 
 
-def build_backtest_snapshot(
-    cfg: DictConfig | list[str] | None = None,
+def execute_backtest_config(
+    config: dict[str, Any],
     progress_callback: Callable[[float, str], None] | None = None,
+    price_repo_override: PriceRepository | None = None,
 ) -> BacktestSnapshot:
-    """Run the backtest pipeline and return a complete snapshot."""
-    if progress_callback:
-        progress_callback(0.05, "Loading configuration & parameters...")
-
-    if not isinstance(cfg, DictConfig):
-        cfg = load_config(cfg)
-
-    # Convert to a plain Python dict for uniform access
-    config: dict[str, Any] = OmegaConf.to_container(cfg, resolve=True)  # type: ignore[assignment]
-
+    """Execute the complete backtest, signal diagnostics, and benchmark pipeline from a plain dict config."""
     data_cfg = config.get("data", {})
     universe_cfg = config.get("universe", {})
-    provider = str(data_cfg.get("provider", ""))
+    provider = str(data_cfg.get("provider", "yahoo"))
     strategy_cfg = config.get("strategy", {})
+    portfolio_cfg = config.get("portfolio") or {}
 
-    if provider != "yahoo":
+    if price_repo_override is None and provider != "yahoo":
         raise ValueError(f"Unsupported data provider: {provider}")
 
     universe = build_universe(universe_cfg)
 
     execution_cfg = config.get("execution", {})
     execution_model = IndiaEquitiesExecutionModel(
-        brokerage_rate=float(execution_cfg["brokerage_cost"]),
-        slippage_rate=float(execution_cfg["slippage"]),
+        brokerage_rate=float(execution_cfg.get("brokerage_cost", 0.0003)),
+        slippage_rate=float(execution_cfg.get("slippage", 0.0005)),
     )
 
     if progress_callback:
-        progress_callback(0.12, f"Initializing strategy [{strategy_cfg.get('name', 'momentum')}]...")
+        progress_callback(0.12, f"Initializing strategy [{strategy_cfg.get('name', 'momentum_12_1')}]...")
 
-    portfolio_cfg = config.get("portfolio") or {}
     strategy = build_composed_strategy(strategy_cfg=strategy_cfg, portfolio_cfg=portfolio_cfg)
 
     backtest_cfg = config.get("backtest", {})
     rebalance_every = int(backtest_cfg.get("rebalance_every", 21))
     execution_timing = str(backtest_cfg.get("execution_timing", "close"))
 
-    raw_price_repo = YahooPriceRepository()
-    use_cache = bool(data_cfg.get("use_cache", True))
-    if use_cache:
-        cache_dir = str(data_cfg.get("cache_dir", "data/cache"))
-        if os.environ.get("VERCEL") and not Path(cache_dir).is_absolute():
-            cache_dir = "/tmp/cache_data"
-        force_refresh = bool(data_cfg.get("force_refresh", False))
-        price_repo = CachedPriceRepository(
-            upstream=raw_price_repo,
-            cache_dir=cache_dir,
-            force_refresh=force_refresh,
-        )
+    if price_repo_override is not None:
+        price_repo = price_repo_override
     else:
-        price_repo = raw_price_repo
+        raw_price_repo = YahooPriceRepository()
+        use_cache = bool(data_cfg.get("use_cache", True))
+        if use_cache:
+            cache_dir = str(data_cfg.get("cache_dir", "data/cache"))
+            if os.environ.get("VERCEL") and not Path(cache_dir).is_absolute():
+                cache_dir = "/tmp/cache_data"
+            force_refresh = bool(data_cfg.get("force_refresh", False))
+            price_repo = CachedPriceRepository(
+                upstream=raw_price_repo,
+                cache_dir=cache_dir,
+                force_refresh=force_refresh,
+            )
+        else:
+            price_repo = raw_price_repo
 
     engine = BacktestEngine(
         price_repo=price_repo,
@@ -266,8 +273,6 @@ def build_backtest_snapshot(
     if initial_capital <= 0.0:
         raise ValueError(f"Initial capital must be positive, got {initial_capital}.")
 
-    # Dynamically size warmup lookback from the strategy's required trading history
-    # (~1.65 calendar days per trading day + buffer for market holidays).
     warmup_calendar_days = max(60, int(strategy.min_history_days * 1.65) + 45)
     fetch_start = start_date - timedelta(days=warmup_calendar_days)
 
@@ -304,6 +309,90 @@ def build_backtest_snapshot(
         initial_capital=initial_capital,
         turnover=turnover_series,
     )
+
+    if progress_callback:
+        progress_callback(0.94, "Computing signal diagnostics and benchmark attribution...")
+
+    # 1. Embedded Signal Diagnostics on rebalance signal_panel
+    signal_diagnostics: SignalDiagnostics | None = None
+    if not result.signal_panel.empty and not result.prices_eval.empty:
+        analyzer = SignalAnalyzer(annualization_factor=annualization_factor)
+        signal_diagnostics = analyzer.analyze_panel(
+            signal_panel=result.signal_panel,
+            prices=result.prices_eval,
+            signal_name=str(strategy_cfg.get("name", "signal")),
+            primary_horizon=rebalance_every,
+            horizons=DEFAULT_HORIZONS,
+            n_quantiles=5,
+        )
+
+    # 2. Dual Benchmarks: always build Dynamic Equal-Weight NIFTY 50 + configured market ticker
+    eval_dates = result.returns.index
+    audit = result.data_audit
+    ew_benchmark = build_equal_weight_benchmark(
+        prices=result.prices_eval,
+        universe=universe,
+        eval_dates=eval_dates,
+        initial_capital=initial_capital,
+        rebalance_every=rebalance_every,
+        risk_free_rate=risk_free_rate,
+        annualization_factor=annualization_factor,
+    )
+
+    benchmark_cfg = config.get("benchmark") or {
+        "name": "niftybees",
+        "ticker": "NIFTYBEES.NS",
+        "label": "NIFTY 50 TRI Proxy (NIFTYBEES)",
+    }
+    bm_name = str(benchmark_cfg.get("name", "equal_weight"))
+    bm_ticker = benchmark_cfg.get("ticker")
+    bm_label = str(benchmark_cfg.get("label", bm_name))
+
+    primary_benchmark = ew_benchmark
+    if bm_ticker:
+        loaded_bm = load_ticker_benchmark(
+            price_repo=price_repo,
+            ticker=str(bm_ticker),
+            start_date=eval_dates[0].date(),
+            end_date=end_date,
+            eval_dates=eval_dates,
+            initial_capital=initial_capital,
+            name=bm_name,
+            label=bm_label,
+            risk_free_rate=risk_free_rate,
+            annualization_factor=annualization_factor,
+        )
+        if loaded_bm is not None:
+            primary_benchmark = loaded_bm
+        else:
+            fallback_msg = (
+                f"Benchmark ticker '{bm_ticker}' returned no data; "
+                "falling back to NIFTY 50 Dynamic Equal-Weight as primary benchmark."
+            )
+            logger.warning(fallback_msg)
+            if audit is not None:
+                audit = dataclass_replace(audit, warnings=(*audit.warnings, fallback_msg))
+
+    # 3. Deep Diagnostics (Active/Tail/Drawdowns/Rolling/Heatmap/Attribution)
+    weights_df = (
+        pd.DataFrame.from_dict(result.weights, orient="index").sort_index()
+        if result.weights
+        else pd.DataFrame(index=eval_dates)
+    )
+    diagnostics = build_backtest_diagnostics(
+        net_returns=result.returns,
+        gross_returns=result.gross_returns,
+        equity_curve=result.equity_curve,
+        weights_df=weights_df,
+        strategy_total_return=metrics.total_return,
+        strategy_annual_return=metrics.annual_return,
+        primary_benchmark=primary_benchmark,
+        equal_weight_benchmark=ew_benchmark,
+        initial_capital=initial_capital,
+        risk_free_rate=risk_free_rate,
+        annualization_factor=annualization_factor,
+    )
+
     chart_path, chart_min, chart_max = _build_chart_path(result.equity_curve)
 
     return BacktestSnapshot(
@@ -323,5 +412,22 @@ def build_backtest_snapshot(
         forecasts=result.forecasts,
         strategy=strategy,
         universe=universe,
-        data_audit=result.data_audit,
+        data_audit=audit,
+        signal_diagnostics=signal_diagnostics,
+        diagnostics=diagnostics,
     )
+
+
+def build_backtest_snapshot(
+    cfg: DictConfig | list[str] | None = None,
+    progress_callback: Callable[[float, str], None] | None = None,
+) -> BacktestSnapshot:
+    """Run the backtest pipeline from a Hydra DictConfig or override list."""
+    if progress_callback:
+        progress_callback(0.05, "Loading configuration & parameters...")
+
+    if not isinstance(cfg, DictConfig):
+        cfg = load_config(cfg)
+
+    config: dict[str, Any] = OmegaConf.to_container(cfg, resolve=True)  # type: ignore[assignment]
+    return execute_backtest_config(config=config, progress_callback=progress_callback)
