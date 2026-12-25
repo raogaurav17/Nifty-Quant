@@ -11,21 +11,31 @@ from nifty_quant.domain.strategies.registry import register
 
 @register("low_vol")
 class LowVolatilityStrategy(Strategy):
-    """Selects stocks with the lowest realised volatility over a lookback window."""
+    """Selects stocks with the lowest realised (downside or total) volatility over a lookback window."""
 
-    signal_label: str = "INV VOL SCORE"
-    rank_note: str = "Ranked by inverse realised volatility score (higher = lower risk)."
+    signal_label: str = "INV VOL"
+    signal_format: str = "decimal"
+    rank_note: str = "Ranked by inverse realised volatility score (higher = lower downside risk)."
 
     def __init__(
         self,
         lookback_days: int = 252,
-        top_k: int = 10,
+        vol_measure: str = "downside",
+        top_k: int = 15,
         vol_lookback_days: int = 60,
         max_weight: float = 0.20,
-        cash_buffer: float = 0.05,
-        target_annual_vol: float = 0.10,
+        cash_buffer: float = 0.0,
+        target_annual_vol: float | None = None,
     ) -> None:
+        if vol_measure not in ("downside", "total"):
+            raise ValueError(f"vol_measure must be 'downside' or 'total', got {vol_measure!r}")
         self.lookback_days = lookback_days
+        self.vol_measure = vol_measure
+        self.rank_note = (
+            "Ranked by inverse downside semi-volatility score (higher = lower downside risk)."
+            if vol_measure == "downside"
+            else "Ranked by inverse total realised volatility score (higher = lower risk)."
+        )
         self.top_k = top_k
         self.vol_lookback_days = vol_lookback_days
         self.max_weight = max_weight
@@ -51,7 +61,15 @@ class LowVolatilityStrategy(Strategy):
 
         # Require each symbol to have at least min_obs valid observations and an active price
         counts = ret_slice.count()
-        vol = ret_slice.std(ddof=1).where(counts >= min_obs) * np.sqrt(self.DAYS_PER_YEAR)
+        total_vol = ret_slice.std(ddof=1).where(counts >= min_obs) * np.sqrt(self.DAYS_PER_YEAR)
+        if self.vol_measure == "downside":
+            # Penalize downside semi-deviation rather than punishing upside rallies
+            downside_var = ret_slice.clip(upper=0.0).pow(2).mean().where(counts >= min_obs)
+            vol = np.sqrt(downside_var) * np.sqrt(self.DAYS_PER_YEAR)
+            vol = vol.where(vol > 0.0, total_vol)
+        else:
+            vol = total_vol
+
         vol = vol.where(vol > 0.0)
         if not prices.empty and as_of in prices.index:
             active_price = prices.loc[as_of].reindex(vol.index)

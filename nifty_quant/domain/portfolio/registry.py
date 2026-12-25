@@ -59,7 +59,7 @@ def build_portfolio(cfg: dict[str, Any]) -> PortfolioConstructor:
     kwargs = {
         k: v
         for k, v in cfg.items()
-        if k not in ("method", "name")
+        if k not in ("method", "name") and not (k == "temperature" and v is None)
     }
     return cls(**kwargs)
 

@@ -31,6 +31,8 @@ class BacktestEngine:
         execution_timing: str = "close",
         max_ffill_days: int = 5,
         rebalance_on_reconstitution: bool = True,
+        cash_return_rate: float = 0.0,
+        annualization_factor: int = 252,
     ) -> None:
         if execution_timing not in ("close", "next_open"):
             raise ValueError(
@@ -38,6 +40,10 @@ class BacktestEngine:
             )
         if rebalance_every < 1:
             raise ValueError(f"rebalance_every must be >= 1, got {rebalance_every}")
+        if cash_return_rate < 0.0:
+            raise ValueError(f"cash_return_rate must be >= 0, got {cash_return_rate}")
+        if annualization_factor < 1:
+            raise ValueError(f"annualization_factor must be >= 1, got {annualization_factor}")
         self.price_repo = price_repo
         self.execution_model = execution_model
         self.strategy = strategy if strategy is not None else Momentum12_1Strategy()
@@ -45,6 +51,8 @@ class BacktestEngine:
         self.execution_timing = execution_timing
         self.max_ffill_days = max_ffill_days
         self.rebalance_on_reconstitution = rebalance_on_reconstitution
+        self.cash_return_rate = float(cash_return_rate)
+        self.annualization_factor = int(annualization_factor)
 
     def run(
         self,
@@ -418,6 +426,11 @@ class BacktestEngine:
         equity = float(initial_capital)
         current_weights = np.zeros(n_assets, dtype=float)
         last_scheduled_idx: int | None = None
+        daily_cash_ret = (
+            self.cash_return_rate / float(self.annualization_factor)
+            if self.cash_return_rate > 0.0
+            else 0.0
+        )
 
         for i, dt in enumerate(eval_dates):
             sig_dt, sig_loc = _signal_date_for(dt)
@@ -548,8 +561,9 @@ class BacktestEngine:
                     post_trade_equity = open_equity
                     active_weights = open_weights
 
-                # 3. Intraday return on new weights (open[t] -> close[t])
-                intra_ret = float(np.dot(active_weights, r_intraday))
+                # 3. Intraday return on active weights (open[t] -> close[t]) plus daily yield on held cash
+                intra_cash_w = max(1.0 - float(active_weights.sum()), 0.0)
+                intra_ret = float(np.dot(active_weights, r_intraday)) + intra_cash_w * daily_cash_ret
                 day_gross_ret = (1.0 + ov_ret) * (1.0 + intra_ret) - 1.0
                 post_equity = post_trade_equity * (1.0 + intra_ret)
                 if (1.0 + intra_ret) > 0.0:
@@ -558,8 +572,9 @@ class BacktestEngine:
                     end_weights = np.zeros(n_assets, dtype=float)
             else:
                 # Standard close-of-day execution:
-                # 1. Mark-to-market prior weights on day t's return
-                day_gross_ret = float(np.dot(current_weights, clean_ret))
+                # 1. Mark-to-market prior weights on day t's return plus yield on uninvested cash
+                cash_w = max(1.0 - float(current_weights.sum()), 0.0)
+                day_gross_ret = float(np.dot(current_weights, clean_ret)) + cash_w * daily_cash_ret
                 pre_equity = equity * (1.0 + day_gross_ret)
                 if (1.0 + day_gross_ret) > 0.0:
                     drifted_weights = current_weights * (1.0 + clean_ret) / (1.0 + day_gross_ret)

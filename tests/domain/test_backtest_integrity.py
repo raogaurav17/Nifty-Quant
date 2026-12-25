@@ -403,3 +403,97 @@ def test_data_audit_warns_on_insufficient_history_ew_fallback():
 
     assert result.data_audit is not None
     assert any("equal-weight" in w for w in result.data_audit.warnings)
+
+
+def test_backtest_engine_accrues_cash_return_rate_on_uninvested_cash():
+    class HalfInvestedStrategy(Strategy):
+        @property
+        def min_history_days(self) -> int:
+            return 0
+
+        def select_and_weight(self, prices, daily_returns, as_of, prev_weights=None):
+            del daily_returns, as_of, prev_weights
+            # Invest 50% total across the 2 stocks, leaving 50% in cash
+            return pd.Series(0.25, index=prices.columns)
+
+    dates = pd.date_range("2023-01-02", periods=5, freq="B")
+    ohlc = {
+        sym: pd.DataFrame(
+            {
+                "open": [100.0] * 5,
+                "high": [100.0] * 5,
+                "low": [100.0] * 5,
+                "close": [100.0] * 5,
+                "adj_close": [100.0] * 5,
+                "volume": [1000] * 5,
+            },
+            index=dates,
+        )
+        for sym in ("AAA", "BBB")
+    }
+    repo = FakePriceRepository(ohlc)
+    daily_rf = 0.252 / 252.0  # 0.001/day exact for easy verification
+
+    for timing in ("close", "next_open"):
+        res = BacktestEngine(
+            price_repo=repo,
+            execution_model=ZeroCostExecutionModel(),
+            strategy=HalfInvestedStrategy(),
+            rebalance_every=10,
+            execution_timing=timing,
+            cash_return_rate=0.252,
+            annualization_factor=252,
+        ).run(
+            symbols=_two_stock_universe(),
+            start_date=dates[0].date(),
+            end_date=dates[-1].date(),
+            initial_capital=10_000.0,
+        )
+        # Close mode: day 0 holds 100% cash until close -> earns 1.0 * daily_rf, day 1 holds exact 50% cash -> 0.5 * daily_rf.
+        # Next-open mode: day 0 enters 50% equity / 50% cash at open -> earns 0.5 * daily_rf (no phantom day-0 overnight cash);
+        # because cash compounded while flat stocks didn't, day-1 cash weight drifts to 0.5*(1+rf)/(1+0.5*rf).
+        expected_day0 = daily_rf if timing == "close" else 0.5 * daily_rf
+        expected_day1 = (
+            0.5 * daily_rf
+            if timing == "close"
+            else (0.5 * (1.0 + daily_rf) / (1.0 + 0.5 * daily_rf)) * daily_rf
+        )
+        assert res.returns.iloc[0] == pytest.approx(expected_day0, rel=1e-9)
+        assert res.returns.iloc[1] == pytest.approx(expected_day1, rel=1e-9)
+        assert res.equity_curve.iloc[-1] > 10_000.0
+
+    # A 100%-invested strategy in next_open mode must earn zero phantom cash yield on day 0
+    full_res = BacktestEngine(
+        price_repo=repo,
+        execution_model=ZeroCostExecutionModel(),
+        strategy=FixedTargetStrategy(history_required=0),
+        rebalance_every=10,
+        execution_timing="next_open",
+        cash_return_rate=0.252,
+        annualization_factor=252,
+    ).run(
+        symbols=_two_stock_universe(),
+        start_date=dates[0].date(),
+        end_date=dates[-1].date(),
+        initial_capital=10_000.0,
+    )
+    assert full_res.returns.iloc[0] == pytest.approx(0.0, abs=1e-12)
+    assert full_res.equity_curve.iloc[-1] == pytest.approx(10_000.0, abs=1e-9)
+
+
+def test_build_holdings_returns_all_active_positions_without_10_item_truncation():
+    from nifty_quant.application.backtest_runner import _build_holdings
+    from nifty_quant.domain.models import BacktestResult
+
+    dt = pd.Timestamp("2026-01-02")
+    w = pd.Series({f"SYM{i}.NS": 1.0 / 15.0 for i in range(15)})
+    res = BacktestResult(
+        equity_curve=pd.Series([100.0], index=[dt]),
+        returns=pd.Series([0.0], index=[dt]),
+        weights={dt: w},
+        trades=pd.DataFrame({"turnover": [1.0]}, index=[dt]),
+    )
+    holdings = _build_holdings(res)
+    assert len(holdings) == 15
+    assert sum(h["weight"] for h in holdings) == pytest.approx(1.0)
+    assert sum(h["percent"] for h in holdings) == pytest.approx(100.0)

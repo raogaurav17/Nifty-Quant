@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+import inspect
 import os
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -57,10 +58,14 @@ def _resolve_price_repo(
     cache_dir: str,
     force_refresh: bool,
     price_repo: PriceRepository | None,
+    symbol_aliases: dict[str, str] | None = None,
 ) -> PriceRepository:
     if price_repo is not None:
         return price_repo
-    upstream = YahooPriceRepository()
+    if symbol_aliases and "symbol_aliases" in inspect.signature(YahooPriceRepository.__init__).parameters:
+        upstream = YahooPriceRepository(symbol_aliases=symbol_aliases)
+    else:
+        upstream = YahooPriceRepository()
     if not use_cache:
         return upstream
     resolved_dir = cache_dir
@@ -74,7 +79,7 @@ def _resolve_price_repo(
 
 
 def run_backtest(
-    strategy: str = "momentum_12_1",
+    strategy: str = "multi_factor",
     portfolio: str = "inverse_vol",
     benchmark: str = "niftybees",
     start_date: date | str = "2022-01-01",
@@ -152,9 +157,19 @@ def _load_aligned_for_signals(
     end_dt: date | None,
     universe_name: str,
     timeline_file: str,
-    repo: PriceRepository,
+    use_cache: bool,
+    cache_dir: str,
+    force_refresh: bool,
+    price_repo: PriceRepository | None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DatetimeIndex, Any]:
     universe = build_universe({"name": universe_name, "timeline_file": timeline_file})
+    repo = _resolve_price_repo(
+        use_cache=use_cache,
+        cache_dir=cache_dir,
+        force_refresh=force_refresh,
+        price_repo=price_repo,
+        symbol_aliases=getattr(universe, "symbol_aliases", None),
+    )
     max_history = max((a.min_history_days for a in alphas.values()), default=60)
     warmup_days = max(60, int(max_history * 1.65) + 45)
     fetch_start = start_dt - timedelta(days=warmup_days)
@@ -175,7 +190,7 @@ def _load_aligned_for_signals(
 
 
 def analyze_signal(
-    strategy: str = "momentum_12_1",
+    strategy: str = "multi_factor",
     start_date: date | str = "2022-01-01",
     end_date: date | str | None = None,
     sample_every: int = 21,
@@ -197,14 +212,16 @@ def analyze_signal(
         raise ValueError("start_date must be provided")
 
     alpha = build_alpha({"name": strategy, **(strategy_params or {})})
-    repo = _resolve_price_repo(use_cache, cache_dir, force_refresh, price_repo)
     prices, daily_returns, eval_dates, uni = _load_aligned_for_signals(
         alphas={strategy: alpha},
         start_dt=start_dt,
         end_dt=end_dt,
         universe_name=universe,
         timeline_file=timeline_file,
-        repo=repo,
+        use_cache=use_cache,
+        cache_dir=cache_dir,
+        force_refresh=force_refresh,
+        price_repo=price_repo,
     )
     analyzer = SignalAnalyzer()
     panel = analyzer.build_signal_panel(
@@ -258,14 +275,16 @@ def compare_signals(
     if progress_callback:
         progress_callback(0.15, "Loading market prices for cross-signal comparison...")
 
-    repo = _resolve_price_repo(use_cache, cache_dir, force_refresh, price_repo)
     prices, daily_returns, eval_dates, uni = _load_aligned_for_signals(
         alphas=alphas,
         start_dt=start_dt,
         end_dt=end_dt,
         universe_name=universe,
         timeline_file=timeline_file,
-        repo=repo,
+        use_cache=use_cache,
+        cache_dir=cache_dir,
+        force_refresh=force_refresh,
+        price_repo=price_repo,
     )
 
     if progress_callback:

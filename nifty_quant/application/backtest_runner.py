@@ -159,7 +159,7 @@ def _build_chart_points(equity_curve: pd.Series) -> list[dict[str, float | str]]
 
 
 def _build_holdings(result: BacktestResult) -> list[dict[str, Any]]:
-    """Extract top 10 latest portfolio holdings from the backtest result."""
+    """Extract all active latest portfolio holdings sorted by weight descending."""
     if not result.weights:
         return []
 
@@ -167,7 +167,7 @@ def _build_holdings(result: BacktestResult) -> list[dict[str, Any]]:
     latest_weights = result.weights[latest_date].sort_values(ascending=False)
     holdings = []
     for symbol, weight in latest_weights.items():
-        if float(weight) <= 0.0:
+        if float(weight) <= 1e-9:
             continue
         holdings.append(
             {
@@ -176,7 +176,7 @@ def _build_holdings(result: BacktestResult) -> list[dict[str, Any]]:
                 "percent": float(weight) * 100.0,
             }
         )
-    return holdings[:10]
+    return holdings
 
 
 def _build_recent_trades(result: BacktestResult) -> list[dict[str, Any]]:
@@ -224,7 +224,7 @@ def execute_backtest_config(
     )
 
     if progress_callback:
-        progress_callback(0.12, f"Initializing strategy [{strategy_cfg.get('name', 'momentum_12_1')}]...")
+        progress_callback(0.12, f"Initializing strategy [{strategy_cfg.get('name', 'multi_factor')}]...")
 
     strategy = build_composed_strategy(strategy_cfg=strategy_cfg, portfolio_cfg=portfolio_cfg)
 
@@ -254,12 +254,18 @@ def execute_backtest_config(
         else:
             price_repo = raw_price_repo
 
+    metrics_cfg = config.get("metrics") or {}
+    risk_free_rate = float(metrics_cfg.get("risk_free_rate", 0.065))
+    annualization_factor = int(metrics_cfg.get("annualization_factor", 252))
+
     engine = BacktestEngine(
         price_repo=price_repo,
         execution_model=execution_model,
         strategy=strategy,
         rebalance_every=rebalance_every,
         execution_timing=execution_timing,
+        cash_return_rate=risk_free_rate,
+        annualization_factor=annualization_factor,
     )
 
     start_date = _parse_date(backtest_cfg["start_date"])
@@ -296,10 +302,6 @@ def execute_backtest_config(
 
     if result.equity_curve.empty:
         raise RuntimeError("Backtest produced no output. Check symbols/date range/data source.")
-
-    metrics_cfg = config.get("metrics") or {}
-    risk_free_rate = float(metrics_cfg.get("risk_free_rate", 0.065))
-    annualization_factor = int(metrics_cfg.get("annualization_factor", 252))
 
     turnover_series = (
         result.trades["turnover"]

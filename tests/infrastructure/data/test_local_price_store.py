@@ -177,3 +177,57 @@ def test_detect_large_step_breaks_logs_warning_without_deleting_bars(caplog):
     assert breaks == [date(2023, 1, 2)]
     assert len(df) == 3
     assert "-40.15%" in caplog.text
+
+
+def test_price_validation_removes_multiday_extreme_split_glitch_with_volume():
+    from nifty_quant.infrastructure.data.price_validation import remove_isolated_price_spikes
+
+    # Reproduces Yahoo Finance NIFTYBEES.NS Dec 19-20, 2019 10:1 2-day split artifact
+    dates = pd.date_range("2019-12-17", periods=5, freq="B")
+    glitch_df = pd.DataFrame(
+        {
+            "adj_close": [128.62, 129.25, 13.02, 13.03, 129.93],
+            "volume": [461_080, 219_460, 2_715_930, 2_466_900, 318_322],
+        },
+        index=dates,
+    )
+    cleaned = remove_isolated_price_spikes(glitch_df, "NIFTYBEES.NS")
+    assert list(cleaned["adj_close"]) == [128.62, 129.25, 129.93]
+
+    # Genuine crash without reversion (e.g. VEDL -65% step break) must NOT be deleted
+    crash_df = pd.DataFrame(
+        {
+            "adj_close": [100.0, 101.0, 35.0, 36.0, 37.0],
+            "volume": [1000, 1200, 5000, 4000, 3000],
+        },
+        index=dates,
+    )
+    assert len(remove_isolated_price_spikes(crash_df, "CRASH.NS")) == 5
+
+    # Genuine permanent 10:1 split that stays at 1/10x must NOT be deleted
+    perm_split_df = pd.DataFrame(
+        {
+            "adj_close": [100.0, 100.0, 10.0, 10.1, 10.2, 10.3],
+            "volume": [1000] * 6,
+        },
+        index=pd.date_range("2020-01-01", periods=6, freq="B"),
+    )
+    assert len(remove_isolated_price_spikes(perm_split_df, "SPLIT.NS")) == 6
+
+    # All-zero volume: 6x 1-bar move (< 10x threshold) must still be preserved
+    zero_vol_6x = pd.DataFrame(
+        {"adj_close": [100.0, 600.0, 100.0], "volume": [0, 0, 0]},
+        index=pd.date_range("2020-02-01", periods=3, freq="B"),
+    )
+    assert len(remove_isolated_price_spikes(zero_vol_6x, "NOVOL6X.NS")) == 3
+
+    # Multi-day 10:1 glitch preceded by a NaN row must still anchor on last clean price and be removed
+    nan_anchor_df = pd.DataFrame(
+        {
+            "adj_close": [100.0, float("nan"), 10.0, 10.0, 100.0],
+            "volume": [1000] * 5,
+        },
+        index=dates,
+    )
+    cleaned_nan = remove_isolated_price_spikes(nan_anchor_df, "NANGLITCH.NS")
+    assert [x for x in cleaned_nan["adj_close"] if pd.notna(x)] == [100.0, 100.0]

@@ -4,6 +4,7 @@ method: ols
 arima_p: 2
 arima_d: 0
 arima_q: 0
-fit_window: 60
-forecast_horizon: 1
+fit_window: 252
+forecast_horizon: 21
+ridge_alpha: 5.0
 max_workers: 4

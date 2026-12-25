@@ -50,7 +50,9 @@ def _register_defaults() -> None:
     """Ensure all default strategies are imported and registered."""
     import nifty_quant.domain.strategies.arima  # noqa: F401
     import nifty_quant.domain.strategies.low_vol  # noqa: F401
+    import nifty_quant.domain.strategies.mean_reversion  # noqa: F401
     import nifty_quant.domain.strategies.momentum_12_1  # noqa: F401
+    import nifty_quant.domain.strategies.multi_factor  # noqa: F401
 
 
 def get_strategy_class(name: str) -> type[Strategy]:

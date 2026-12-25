@@ -92,7 +92,7 @@ def main() -> None:
     # ── Read strategy params from Hydra config ────────────────────────────────
 
     strategy_cfg = config.get("strategy", {})
-    strategy_name = str(strategy_cfg.get("name", "momentum_12_1"))
+    strategy_name = str(strategy_cfg.get("name", "multi_factor"))
 
     universe_cfg = config.get("universe", {})
     backtest_cfg = config.get("backtest", {})
@@ -143,6 +143,7 @@ def main() -> None:
         return
 
     signal_label = getattr(strategy, "signal_label", "SIGNAL SCORE")
+    signal_format = getattr(strategy, "signal_format", "percent")
     rank_note = getattr(strategy, "rank_note", f"Ranked by {strategy_name} signal score.")
     holdings_sorted = sorted(
         holdings,
@@ -169,18 +170,23 @@ def main() -> None:
         weight = h["percent"]
         score = signal_scores.get(sym)
         if score is not None:
-            score_str = f"{score:>+.2%}"
+            score_str = f"{score:>+.2f}" if signal_format == "decimal" else f"{score:>+.2%}"
             bar = _bar(score, max_score)
         else:
             score_str = "  n/a"
             bar = "-" * 16
         print(f"  {rank:<5} {sym:<14} {score_str:>11}  {bar:<18} {weight:>6.2f}%")
 
+    total_invested = sum(h["weight"] for h in holdings)
+    cash_weight = max(0.0, 1.0 - total_invested)
+    if cash_weight > 0.0005:
+        print(f"  {'-':<5} {'CASH (Reserve)':<14} {'Rf yield':>11}  {'-' * 16:<18} {cash_weight * 100:>6.2f}%")
+    print("-" * 72)
+    print(f"  {'TOTAL':<20} {'':>11}  {'':<18} {(total_invested + cash_weight) * 100:>6.2f}%")
     print("=" * 72)
 
     # ── Portfolio summary ─────────────────────────────────────────────────────
 
-    total_invested = sum(h["weight"] for h in holdings)
     audit = snapshot.data_audit
 
     print()
@@ -191,7 +197,7 @@ def main() -> None:
     buffer_k = portfolio_cfg.get("buffer_k")
     min_delta = float(portfolio_cfg.get("min_trade_delta", 0.0) or 0.0)
     print(f"  Strategy          : {strategy_name}")
-    print(f"  Portfolio model   : {port_method} (top_k={portfolio_cfg.get('top_k', 10)}, buffer_k={buffer_k or 'off'}, deadband={min_delta:.1%})")
+    print(f"  Portfolio model   : {port_method} (top_k={portfolio_cfg.get('top_k', 15)}, buffer_k={buffer_k or 'off'}, deadband={min_delta:.1%})")
     if snapshot.universe and snapshot.universe.is_dynamic:
         active_today = len(snapshot.universe.get_constituents(date.today()))
         tag = (
@@ -208,7 +214,10 @@ def main() -> None:
         print(f"  Execution timing  : {audit.execution_timing}")
     print(f"  Initial capital   : Rs {initial_capital:,.0f}")
     print(f"  Stocks selected   : {len(holdings)}")
-    print(f"  Capital deployed  : {total_invested:.1%}  (remainder is cash buffer + vol scaling)")
+    if cash_weight > 0.0005:
+        print(f"  Capital deployed  : {total_invested:.1%}  (cash reserve: {cash_weight:.1%}, earning Rf)")
+    else:
+        print(f"  Capital deployed  : {total_invested:.1%}  (fully invested)")
 
     # ── Historical performance -- all available metrics from PerformanceMetrics
 

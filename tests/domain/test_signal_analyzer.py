@@ -193,3 +193,45 @@ def test_engine_persists_signal_panel_gross_returns_and_passes_drifted_prev_weig
 
     # Hysteresis buffer_k=3 must strictly lower total turnover compared to buffer_k=None!
     assert float(res_buf.trades["turnover"].sum()) < float(res_no_buf.trades["turnover"].sum())
+
+
+def test_compare_alphas_aligns_sample_dates_across_different_min_history():
+    class _WarmupRankAlpha(AlphaModel):
+        def __init__(self, scores: dict[str, float], min_hist: int) -> None:
+            self._scores = scores
+            self._min_hist = min_hist
+
+        @property
+        def min_history_days(self) -> int:
+            return self._min_hist
+
+        def compute_signals(self, prices, daily_returns, as_of) -> dict[str, float]:
+            del daily_returns, as_of
+            return {s: self._scores[s] for s in prices.columns if s in self._scores}
+
+    prices = _make_trending_market(n_stocks=10, n_days=120)
+    daily_returns = prices.pct_change().dropna()
+    universe = DynamicUniverseProvider(
+        {
+            "name": "ten_stocks",
+            "baseline_date": "2023-01-01",
+            "baseline_constituents": list(prices.columns),
+            "reconstitutions": [],
+        }
+    )
+
+    # Short warmup (5) vs longer warmup (25): previously produced disjoint sample dates -> 0.0 corr!
+    short_pos = _WarmupRankAlpha({f"S{i}": float(i) for i in range(10)}, min_hist=5)
+    long_neg = _WarmupRankAlpha({f"S{i}": float(-i) for i in range(10)}, min_hist=25)
+
+    cmp = SignalAnalyzer().compare_alphas(
+        alphas={"short_pos": short_pos, "long_neg": long_neg},
+        prices=prices,
+        daily_returns=daily_returns,
+        universe=universe,
+        eval_dates=daily_returns.index,
+        sample_every=21,
+        primary_horizon=10,
+        horizons=(5, 10),
+    )
+    assert cmp.correlation_matrix.loc["short_pos", "long_neg"] == pytest.approx(-1.0)

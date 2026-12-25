@@ -149,3 +149,64 @@ def test_analyze_and_compare_signals_api(synthetic_research_env):
     assert set(cmp.diagnostics_by_signal.keys()) == {"momentum_12_1", "low_vol", "arima"}
     assert cmp.correlation_matrix.shape == (3, 3)
     assert np.allclose(np.diag(cmp.correlation_matrix.to_numpy()), 1.0)
+
+
+def test_run_backtest_defaults_to_multi_factor(synthetic_research_env):
+    import inspect
+
+    repo, tl_path = synthetic_research_env
+    assert inspect.signature(run_backtest).parameters["strategy"].default == "multi_factor"
+    assert inspect.signature(analyze_signal).parameters["strategy"].default == "multi_factor"
+
+    snap = run_backtest(
+        portfolio="inverse_vol",
+        benchmark="niftybees",
+        start_date="2022-06-01",
+        end_date="2022-12-30",
+        rebalance_every=15,
+        strategy_params={
+            "momentum_lookback": 40,
+            "skip_recent_days": 5,
+            "reversion_lookback": 5,
+            "low_vol_lookback": 40,
+        },
+        portfolio_params={"top_k": 5, "vol_lookback_days": 30},
+        timeline_file=tl_path,
+        price_repo=repo,
+    )
+    assert snap.config["strategy"]["name"] == "multi_factor"
+    assert snap.metrics.total_return is not None
+    assert snap.signal_diagnostics is not None
+    assert snap.signal_diagnostics.signal_name == "multi_factor"
+
+    sig_diag = analyze_signal(
+        start_date="2022-06-01",
+        end_date="2022-12-30",
+        sample_every=15,
+        primary_horizon=15,
+        horizons=(1, 5, 15),
+        strategy_params={
+            "momentum_lookback": 40,
+            "skip_recent_days": 5,
+            "reversion_lookback": 5,
+            "low_vol_lookback": 40,
+        },
+        timeline_file=tl_path,
+        price_repo=repo,
+    )
+    assert sig_diag.signal_name == "multi_factor"
+    assert sig_diag.n_rebalances >= 5
+
+
+def test_resolve_price_repo_forwards_symbol_aliases():
+    from nifty_quant.research.api import _resolve_price_repo
+
+    aliases = {"LTIM.NS": "LTM.NS"}
+    repo = _resolve_price_repo(
+        use_cache=False,
+        cache_dir="data/cache",
+        force_refresh=False,
+        price_repo=None,
+        symbol_aliases=aliases,
+    )
+    assert getattr(repo, "symbol_aliases", None) == aliases

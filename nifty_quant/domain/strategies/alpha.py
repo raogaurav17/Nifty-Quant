@@ -14,6 +14,7 @@ class AlphaModel(ABC):
 
     DAYS_PER_YEAR: int = 252
     signal_label: str = "SIGNAL SCORE"
+    signal_format: str = "percent"
     rank_note: str = "Ranked by strategy signal score."
     require_positive_signal: bool = False
 
@@ -56,6 +57,7 @@ class ComposedStrategy(Strategy):
         self.alpha = alpha
         self.portfolio = portfolio
         self.signal_label = getattr(alpha, "signal_label", "SIGNAL SCORE")
+        self.signal_format = getattr(alpha, "signal_format", "percent")
         self.rank_note = getattr(alpha, "rank_note", "Ranked by strategy signal score.")
         self.require_positive_signal = bool(getattr(alpha, "require_positive_signal", False))
 

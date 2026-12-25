@@ -1409,6 +1409,33 @@ select.select-input:focus,
   font-size: 0.78rem;
 }
 
+.holding-cash-row strong {
+  color: var(--muted);
+}
+
+.bar-fill-cash {
+  background: linear-gradient(90deg, rgba(158, 175, 178, 0.55), rgba(110, 193, 228, 0.75));
+}
+
+.holding-total-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 86px 76px;
+  align-items: center;
+  padding-top: 12px;
+  margin-top: 4px;
+  border-top: 1px solid var(--stroke);
+  font-size: 0.88rem;
+}
+
+.holding-total-row .holding-forecast {
+  text-align: right;
+}
+
+.holding-total-row strong:last-child {
+  text-align: right;
+  color: #72d6ac;
+}
+
 @media (max-width: 1080px) {
   .page-shell {
     padding-inline: 20px;

@@ -413,10 +413,28 @@ class JobManager:
             )
             chart_dates = [str(pt["date"]) for pt in snapshot.chart_points]
             portfolio_cfg = snapshot.config.get("portfolio") or {}
+            portfolio_method = str(portfolio_cfg.get("method", "inverse_vol"))
+            raw_temp = portfolio_cfg.get("temperature")
+            if raw_temp is None and portfolio_method == "signal_tilted":
+                raw_temp = getattr(getattr(snapshot.strategy, "portfolio", None), "temperature", None)
+            portfolio_temperature = (
+                float(raw_temp)
+                if portfolio_method == "signal_tilted" and raw_temp is not None
+                else None
+            )
+            total_invested_weight = float(sum(h["weight"] for h in snapshot.holdings))
+            cash_weight = max(0.0, 1.0 - total_invested_weight)
+            signal_label = str(getattr(snapshot.strategy, "signal_label", "SIGNAL SCORE"))
+            signal_format = str(getattr(snapshot.strategy, "signal_format", "percent"))
 
             data["snapshot"] = {
-                "strategy_name": snapshot.config.get("strategy", {}).get("name", "momentum_12_1"),
-                "portfolio_method": str(portfolio_cfg.get("method", "inverse_vol")),
+                "strategy_name": snapshot.config.get("strategy", {}).get("name", "multi_factor"),
+                "portfolio_method": portfolio_method,
+                "portfolio_temperature": portfolio_temperature,
+                "signal_label": signal_label,
+                "signal_format": signal_format,
+                "total_invested_weight": total_invested_weight,
+                "cash_weight": cash_weight,
                 "metrics": {
                     "total_return": float(snapshot.metrics.total_return),
                     "annual_return": float(snapshot.metrics.annual_return),

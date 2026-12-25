@@ -66,15 +66,15 @@ class InverseVolPortfolio(PortfolioConstructor):
 
 @register_portfolio("signal_tilted")
 class SignalTiltedPortfolio(PortfolioConstructor):
-    """Weights selected symbols by winsorized cross-sectional z-score softmax tilt."""
+    """Weights selected symbols by outlier-resistant cross-sectional rank softmax tilt."""
 
     def __init__(
         self,
         temperature: float = 0.5,
         **kwargs,
     ) -> None:
-        if temperature <= 0.0:
-            raise ValueError(f"temperature must be > 0, got {temperature}")
+        if not np.isfinite(temperature) or temperature <= 0.0:
+            raise ValueError(f"temperature must be finite and > 0, got {temperature}")
         super().__init__(**kwargs)
         self.temperature = float(temperature)
 
@@ -86,15 +86,21 @@ class SignalTiltedPortfolio(PortfolioConstructor):
         as_of: pd.Timestamp,
     ) -> pd.Series:
         del daily_returns, as_of
-        vals = pd.to_numeric(scores.reindex(selected), errors="coerce").to_numpy(dtype=float)
+        score_series = pd.to_numeric(scores.reindex(selected), errors="coerce")
+        vals = score_series.to_numpy(dtype=float)
         if len(vals) <= 1 or not np.isfinite(vals).all():
             return pd.Series(1.0 / len(selected), index=selected, dtype=float)
 
-        std = float(np.std(vals, ddof=0))
+        if float(np.std(vals, ddof=0)) <= 1e-12:
+            return pd.Series(1.0 / len(selected), index=selected, dtype=float)
+
+        # Standardize cross-sectional ranks so single parabolic outliers cannot hijack weights
+        ranks = score_series.rank(method="average").to_numpy(dtype=float)
+        std = float(np.std(ranks, ddof=0))
         if std <= 1e-12 or not np.isfinite(std):
             return pd.Series(1.0 / len(selected), index=selected, dtype=float)
 
-        z = np.clip((vals - float(np.mean(vals))) / std, -3.0, 3.0)
+        z = (ranks - float(np.mean(ranks))) / std
         scaled = self.temperature * z
         scaled -= float(np.max(scaled))
         exp_w = np.exp(scaled)

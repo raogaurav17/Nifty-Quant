@@ -48,13 +48,13 @@ class PortfolioConfig:
     """Configuration for portfolio construction, turnover controls, and risk targeting."""
 
     method: str = "inverse_vol"
-    top_k: int = 10
+    top_k: int = 15
     buffer_k: int | None = None
     min_trade_delta: float = 0.0
     vol_lookback_days: int = 60
     max_weight: float = 0.20
-    cash_buffer: float = 0.05
-    target_annual_vol: float = 0.10
+    cash_buffer: float = 0.0
+    target_annual_vol: float | None = None
     cov_estimator: str = "ledoit_wolf"
     temperature: float | None = None
 

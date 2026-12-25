@@ -19,28 +19,28 @@ class PortfolioConstructor(ABC):
 
     def __init__(
         self,
-        top_k: int = 10,
+        top_k: int = 15,
         buffer_k: int | None = None,
         min_trade_delta: float = 0.0,
         vol_lookback_days: int = 60,
         max_weight: float = 0.20,
-        cash_buffer: float = 0.05,
-        target_annual_vol: float = 0.10,
+        cash_buffer: float = 0.0,
+        target_annual_vol: float | None = None,
         cov_estimator: str = "ledoit_wolf",
     ) -> None:
         if top_k < 1:
             raise ValueError(f"top_k must be >= 1, got {top_k}")
         if buffer_k is not None and buffer_k < top_k:
             raise ValueError(f"buffer_k ({buffer_k}) must be >= top_k ({top_k})")
-        if min_trade_delta < 0.0 or min_trade_delta > 0.5:
+        if not np.isfinite(min_trade_delta) or min_trade_delta < 0.0 or min_trade_delta > 0.5:
             raise ValueError(f"min_trade_delta must be in [0.0, 0.5], got {min_trade_delta}")
         if vol_lookback_days < 5:
             raise ValueError(f"vol_lookback_days must be >= 5, got {vol_lookback_days}")
-        if max_weight <= 0.0 or max_weight > 1.0:
+        if not np.isfinite(max_weight) or max_weight <= 0.0 or max_weight > 1.0:
             raise ValueError(f"max_weight must be in (0, 1], got {max_weight}")
-        if cash_buffer < 0.0 or cash_buffer >= 1.0:
+        if not np.isfinite(cash_buffer) or cash_buffer < 0.0 or cash_buffer >= 1.0:
             raise ValueError(f"cash_buffer must be in [0, 1), got {cash_buffer}")
-        if target_annual_vol <= 0.0:
+        if target_annual_vol is not None and (not np.isfinite(target_annual_vol) or target_annual_vol <= 0.0):
             raise ValueError(f"target_annual_vol must be > 0, got {target_annual_vol}")
 
         self.top_k = int(top_k)
@@ -49,7 +49,7 @@ class PortfolioConstructor(ABC):
         self.vol_lookback_days = int(vol_lookback_days)
         self.max_weight = float(max_weight)
         self.cash_buffer = float(cash_buffer)
-        self.target_annual_vol = float(target_annual_vol)
+        self.target_annual_vol = float(target_annual_vol) if target_annual_vol is not None else None
         self.cov_estimator = str(cov_estimator)
 
     def select_symbols(
@@ -161,7 +161,7 @@ class PortfolioConstructor(ABC):
         weights: pd.Series,
         max_weight: float | None = None,
     ) -> pd.Series:
-        """Strictly cap every position at max_weight and redistribute excess to uncapped names."""
+        """Strictly cap every position at max_weight and water-fill excess to uncapped names."""
         w = weights.copy().astype(float)
         n = len(w)
         if n == 0:
@@ -173,24 +173,19 @@ class PortfolioConstructor(ABC):
         if n == 1:
             return w.clip(upper=cap)
 
-        if cap * n <= 1.0 + 1e-12:
-            if cap * n < 1.0 - 1e-12:
-                return w.clip(upper=cap)
-            return pd.Series(cap, index=w.index, dtype=float)
-
-        for _ in range(100):
+        for _ in range(n + 2):
             over = w > cap + 1e-12
-            under = ~over
             if not over.any():
                 break
             excess = float((w[over] - cap).sum())
             w[over] = cap
+            under = (w < cap - 1e-12) & (w > 0.0)
             under_sum = float(w[under].sum())
             if under.any() and under_sum > 0.0:
                 w[under] += excess * (w[under] / under_sum)
             else:
                 break
-        return w.clip(upper=cap)
+        return w.clip(lower=0.0, upper=cap)
 
     def _apply_vol_target(
         self,
@@ -200,6 +195,9 @@ class PortfolioConstructor(ABC):
         as_of: pd.Timestamp,
     ) -> pd.Series:
         """Scale weights to hit target_annual_vol using shrinkage covariance; never lever > 1.0."""
+        if self.target_annual_vol is None:
+            return weights
+
         available = [s for s in symbols if s in daily_returns.columns]
         if not available:
             return weights
@@ -227,26 +225,76 @@ class PortfolioConstructor(ABC):
         """Suppress small drift rebalance adjustments below ``min_trade_delta`` for continuing names.
 
         Entries (prev == 0 -> target > 0) and full exits (prev > 0 -> target == 0) are always executed.
+        Adjustable positions absorb residual budget while strictly respecting ``max_weight`` and
+        the target gross exposure envelope (including cash buffer and optional vol targeting).
         """
         result = target_weights.copy().astype(float)
         continuing = (prev_weights > 1e-9) & (target_weights > 1e-9)
         within_band = continuing & ((target_weights - prev_weights).abs() < self.min_trade_delta)
 
         if not within_band.any():
-            return result
+            return result.clip(lower=0.0, upper=self.max_weight)
 
+        max_gross = 1.0 - self.cash_buffer
+        desired_gross = min(float(target_weights.sum()), max_gross)
         result[within_band] = prev_weights[within_band].clip(upper=self.max_weight)
 
-        # Ensure total gross weight never exceeds max investable envelope (1 - cash_buffer)
-        max_gross = 1.0 - self.cash_buffer
+        adjustable = (~within_band) & (result > 0.0)
+        fixed_sum = float(result[within_band].sum())
+
+        def _waterfill_up(series: pd.Series, extra: float) -> pd.Series:
+            """Distribute positive ``extra`` across elements with headroom below ``max_weight``."""
+            s = series.copy().astype(float)
+            rem = float(extra)
+            for _ in range(len(s) + 2):
+                if rem <= 1e-12:
+                    break
+                room = (self.max_weight - s).clip(lower=0.0)
+                eligible = room > 1e-12
+                if not eligible.any():
+                    break
+                base = s[eligible]
+                base_sum = float(base.sum())
+                if base_sum > 0.0:
+                    add = rem * (base / base_sum)
+                else:
+                    add = pd.Series(rem / float(eligible.sum()), index=base.index, dtype=float)
+                capped_add = np.minimum(add, room[eligible])
+                s.loc[eligible] = s.loc[eligible] + capped_add
+                rem -= float(capped_add.sum())
+            return s.clip(lower=0.0, upper=self.max_weight)
+
+        if fixed_sum >= desired_gross - 1e-12:
+            if adjustable.any():
+                # Never wipe out new entries or large-delta rebalances; trim within_band to honor desired_gross
+                adj_sum = float(result[adjustable].sum())
+                if adj_sum < desired_gross - 1e-12 and fixed_sum > 0.0:
+                    result[within_band] *= (desired_gross - adj_sum) / fixed_sum
+                else:
+                    total_pos = float(result.sum())
+                    if total_pos > 0.0:
+                        result *= desired_gross / total_pos
+            elif fixed_sum > desired_gross + 1e-12:
+                result[within_band] *= desired_gross / fixed_sum
+        else:
+            desired_adj = desired_gross - fixed_sum
+            if adjustable.any() and float(result[adjustable].sum()) > 0.0:
+                adj = result[adjustable].copy()
+                adj_sum = float(adj.sum())
+                if desired_adj <= adj_sum:
+                    adj *= desired_adj / adj_sum
+                else:
+                    adj = _waterfill_up(adj, desired_adj - adj_sum)
+                result[adjustable] = adj.clip(lower=0.0, upper=self.max_weight)
+
+            # If adjustable positions hit max_weight (or none exist), absorb any remaining
+            # shortfall into uncapped within_band headroom so allocation stays aligned with target.
+            deficit = desired_gross - float(result.sum())
+            if deficit > 1e-9:
+                result[within_band] = _waterfill_up(result[within_band], deficit)
+
         total_w = float(result.sum())
-        if total_w > max_gross + 1e-12:
-            adjustable = (~within_band) & (result > 0.0)
-            adj_sum = float(result[adjustable].sum())
-            excess = total_w - max_gross
-            if adjustable.any() and adj_sum > excess:
-                result[adjustable] *= (adj_sum - excess) / adj_sum
-            else:
-                result *= max_gross / total_w
+        if total_w > desired_gross + 1e-12:
+            result *= desired_gross / total_w
 
         return result.clip(lower=0.0, upper=self.max_weight)

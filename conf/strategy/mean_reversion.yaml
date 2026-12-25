@@ -1,0 +1,4 @@
+# conf/strategy/mean_reversion.yaml — signal hyperparameters (sizing lives in conf/portfolio/)
+name: mean_reversion
+lookback_days: 21
+vol_window: 60

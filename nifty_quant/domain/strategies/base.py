@@ -13,6 +13,7 @@ class Strategy(ABC):
 
     DAYS_PER_YEAR: int = 252
     signal_label: str = "SIGNAL SCORE"
+    signal_format: str = "percent"
     rank_note: str = "Ranked by strategy signal score."
     require_positive_signal: bool = False
 
@@ -107,7 +108,7 @@ class Strategy(ABC):
             return pd.Series(dtype=float)
 
         lookback = vol_lookback_days if vol_lookback_days is not None else getattr(self, "vol_lookback_days", 60)
-        c_buffer = cash_buffer if cash_buffer is not None else getattr(self, "cash_buffer", 0.05)
+        c_buffer = cash_buffer if cash_buffer is not None else getattr(self, "cash_buffer", 0.0)
 
         ret_slice = daily_returns.loc[:as_of, symbols].tail(lookback)
         min_obs = min(len(ret_slice), max(10, lookback // 2))
@@ -138,10 +139,10 @@ class Strategy(ABC):
         weights: pd.Series,
         max_weight: float | None = None,
     ) -> pd.Series:
-        """Strictly cap every position at max_weight and redistribute excess to uncapped names.
+        """Strictly cap every position at max_weight and water-fill excess to uncapped names.
 
-        If ``max_weight * N < 1.0``, all N names are capped at ``max_weight`` and the
-        unallocated remainder stays in cash rather than relaxing the user's risk cap.
+        If ``max_weight * N < 1.0``, excess weight redistributes until every positive-weight
+        position reaches ``max_weight``, and the lawful remainder stays in cash.
         """
         w = weights.copy().astype(float)
         n = len(w)
@@ -155,25 +156,19 @@ class Strategy(ABC):
         if n == 1:
             return w.clip(upper=cap)
 
-        # If total capacity (n * cap) cannot absorb 100%, strictly cap without breaching max_weight
-        if cap * n <= 1.0 + 1e-12:
-            if cap * n < 1.0 - 1e-12:
-                return w.clip(upper=cap)
-            # Exact boundary (cap == 1/n): redistribute excess up to cap
-            return pd.Series(cap, index=w.index)
-
-        for _ in range(100):
+        for _ in range(n + 2):
             over = w > cap + 1e-12
-            under = ~over
             if not over.any():
                 break
-            excess = (w[over] - cap).sum()
+            excess = float((w[over] - cap).sum())
             w[over] = cap
-            if under.any() and w[under].sum() > 0:
-                w[under] += excess * (w[under] / w[under].sum())
+            under = (w < cap - 1e-12) & (w > 0.0)
+            under_sum = float(w[under].sum())
+            if under.any() and under_sum > 0.0:
+                w[under] += excess * (w[under] / under_sum)
             else:
                 break
-        return w.clip(upper=cap)
+        return w.clip(lower=0.0, upper=cap)
 
     def _apply_vol_target(
         self,
@@ -186,7 +181,9 @@ class Strategy(ABC):
     ) -> pd.Series:
         """Scale weights to hit target_annual_vol; never lever above 1.0."""
         lookback = vol_lookback_days if vol_lookback_days is not None else getattr(self, "vol_lookback_days", 60)
-        target_vol = target_annual_vol if target_annual_vol is not None else getattr(self, "target_annual_vol", 0.10)
+        target_vol = target_annual_vol if target_annual_vol is not None else getattr(self, "target_annual_vol", None)
+        if target_vol is None:
+            return weights
 
         ret_slice = daily_returns.loc[:as_of, symbols].tail(lookback)
         min_periods = min(len(ret_slice), max(5, lookback // 4))

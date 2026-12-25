@@ -1,0 +1,9 @@
+# conf/strategy/multi_factor.yaml — signal hyperparameters (sizing lives in conf/portfolio/)
+name: multi_factor
+momentum_lookback: 252
+skip_recent_days: 21
+reversion_lookback: 21
+low_vol_lookback: 252
+reversion_weight: 0.40
+momentum_weight: 0.35
+low_vol_weight: 0.25

@@ -13,17 +13,18 @@ class Momentum12_1Strategy(Strategy):
     """Cross-sectional 12-1 momentum strategy with inverse-volatility position sizing."""
 
     signal_label: str = "MOM SCORE"
+    signal_format: str = "percent"
     rank_note: str = "Ranked by 12-1 momentum score -- the actual selection signal."
 
     def __init__(
         self,
         lookback_days: int = 252,
         skip_recent_days: int = 21,
-        top_k: int = 10,
+        top_k: int = 15,
         vol_lookback_days: int = 60,
         max_weight: float = 0.20,
-        cash_buffer: float = 0.05,
-        target_annual_vol: float = 0.10,
+        cash_buffer: float = 0.0,
+        target_annual_vol: float | None = None,
     ) -> None:
         self.lookback_days = lookback_days
         self.skip_recent_days = skip_recent_days

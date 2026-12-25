@@ -48,7 +48,7 @@ def _print_single_report(diag: SignalDiagnostics) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Nifty-Quant Standalone Signal Lab CLI")
-    parser.add_argument("--strategy", default="momentum_12_1", help="Alpha strategy name")
+    parser.add_argument("--strategy", default="multi_factor", help="Alpha strategy name")
     parser.add_argument("--compare", action="store_true", help="Compare all registered alpha signals")
     parser.add_argument(
         "--strategies",

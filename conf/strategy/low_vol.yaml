@@ -1,3 +1,4 @@
 # conf/strategy/low_vol.yaml — signal hyperparameters (sizing lives in conf/portfolio/)
 name: low_vol
 lookback_days: 252
+vol_measure: downside

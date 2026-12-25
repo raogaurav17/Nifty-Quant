@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import date
+import math
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ _ALLOWED_UNIVERSES = frozenset({"nifty50", "nifty50_dynamic"})
 _ALLOWED_EXECUTION_TIMINGS = frozenset({"close", "next_open"})
 _ALLOWED_BENCHMARKS = frozenset({"niftybees", "nifty50_pr", "equal_weight"})
 _ALLOWED_COV_ESTIMATORS = frozenset({"ledoit_wolf", "ewma", "sample"})
+_ALLOWED_VOL_MEASURES = frozenset({"downside", "total"})
 _BENCHMARK_OPTIONS = [
     ("niftybees", "NIFTY 50 TRI Proxy (NIFTYBEES)"),
     ("nifty50_pr", "NIFTY 50 Price Return (^NSEI)"),
@@ -80,16 +82,26 @@ job_manager = JobManager.get_instance()
 # Strategy-specific query params: (hydra_key, param_name, parser, min_val, max_val)
 _STRATEGY_PARAMS: dict[str, list[tuple[str, str, type, float, float]]] = {
     "momentum_12_1": [
-        ("strategy.lookback_days",    "lookback_days",    int, 20, 1000),
-        ("strategy.skip_recent_days", "skip_recent_days", int, 0,  252),
+        ("strategy.lookback_days",      "lookback_days",      int,   20,  1000),
+        ("strategy.skip_recent_days",   "skip_recent_days",   int,   0,   252),
     ],
     "low_vol": [
-        ("strategy.lookback_days",    "lookback_days",    int, 20, 1000),
+        ("strategy.lookback_days",      "lookback_days",      int,   20,  1000),
     ],
     "arima": [
-        ("strategy.arima_p",          "arima_p",          int, 1,  10),
-        ("strategy.fit_window",       "fit_window",       int, 20, 500),
-        ("strategy.forecast_horizon", "forecast_horizon", int, 1,  63),
+        ("strategy.arima_p",            "arima_p",            int,   1,   10),
+        ("strategy.fit_window",         "fit_window",         int,   20,  500),
+        ("strategy.forecast_horizon",   "forecast_horizon",   int,   1,   63),
+        ("strategy.ridge_alpha",        "ridge_alpha",        float, 0.0, 100.0),
+    ],
+    "mean_reversion": [
+        ("strategy.lookback_days",      "lookback_days",      int,   2,   252),
+        ("strategy.vol_window",         "vol_window",         int,   10,  500),
+    ],
+    "multi_factor": [
+        ("strategy.momentum_lookback",  "momentum_lookback",  int,   20,  500),
+        ("strategy.reversion_lookback", "reversion_lookback", int,   2,   126),
+        ("strategy.low_vol_lookback",   "low_vol_lookback",   int,   20,  500),
     ],
 }
 
@@ -101,10 +113,17 @@ def _parse_bounded_number(
     min_val: float,
     max_val: float,
 ) -> int | float:
+    if isinstance(raw, bool):
+        raise HTTPException(status_code=422, detail=f"Invalid numeric value for '{name}'")
+    if caster is int and isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer():
+            raise HTTPException(status_code=422, detail=f"Invalid integer value for '{name}'")
     try:
         parsed = caster(raw)
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"Invalid numeric value for '{name}'") from exc
+    if not math.isfinite(parsed):
+        raise HTTPException(status_code=422, detail=f"Parameter '{name}' must be a finite number")
     if parsed < min_val or parsed > max_val:
         raise HTTPException(
             status_code=422,
@@ -124,7 +143,7 @@ def _dict_to_overrides(params: dict[str, Any]) -> list[str]:
     """Validate form parameters against strict allow-lists and translate to Hydra overrides."""
     overrides: list[str] = []
     allowed_strategies = set(available_strategies())
-    strategy = str(params.get("strategy", "momentum_12_1")).strip()
+    strategy = str(params.get("strategy", "multi_factor")).strip()
     if strategy not in allowed_strategies:
         raise HTTPException(status_code=422, detail=f"Unsupported strategy: {strategy}")
     overrides.append(f"strategy={strategy}")
@@ -174,7 +193,7 @@ def _dict_to_overrides(params: dict[str, Any]) -> list[str]:
             raise HTTPException(status_code=422, detail=f"Unsupported cov_estimator: {cov_val}")
         overrides.append(f"portfolio.cov_estimator={cov_val}")
 
-    resolved_top_k = 10
+    resolved_top_k = 15
     for key, qp, caster, min_v, max_v in (
         ("backtest.initial_capital",    "initial_capital",   float, 1_000.0, 1e11),
         ("backtest.rebalance_every",    "rebalance_every",   int,   1,       252),
@@ -209,6 +228,14 @@ def _dict_to_overrides(params: dict[str, Any]) -> list[str]:
             parsed_temp = _parse_bounded_number(temp, "temperature", float, 0.05, 5.0)
             overrides.append(f"portfolio.temperature={parsed_temp}")
 
+    if strategy == "low_vol":
+        vol_measure = params.get("vol_measure")
+        if vol_measure not in (None, ""):
+            vm_val = str(vol_measure).strip()
+            if vm_val not in _ALLOWED_VOL_MEASURES:
+                raise HTTPException(status_code=422, detail=f"Unsupported vol_measure: {vm_val}")
+            overrides.append(f"strategy.vol_measure={vm_val}")
+
     for key, qp, caster, min_v, max_v in _STRATEGY_PARAMS.get(strategy, []):
         v = params.get(qp)
         if v not in (None, ""):
@@ -228,12 +255,35 @@ def _query_values(request: Request, base_cfg: dict[str, Any]) -> dict[str, Any]:
     metrics_cfg = base_cfg.get("metrics") or {}
 
     def _p(qp: str, fallback: Any) -> Any:
-        return params.get(qp) or fallback
+        val = params.get(qp)
+        return val if val not in (None, "") else fallback
 
     uni = base_cfg.get("universe", {})
+    raw_target_vol = port.get("target_annual_vol")
+    default_target_vol = "" if raw_target_vol is None else raw_target_vol
+    selected_strat = _p("strategy", strat.get("name", "multi_factor"))
+    selected_portfolio = canonical_portfolio_name(
+        str(_p("portfolio", port.get("method", "inverse_vol"))).strip()
+    )
+    long_lookback_default = strat.get("lookback_days", 252) if strat.get("name") in ("low_vol", "momentum_12_1") else 252
+    long_lookback_val = (
+        _p("lookback_days", long_lookback_default)
+        if selected_strat in ("low_vol", "momentum_12_1")
+        else long_lookback_default
+    )
+    rev_lookback_val = _p("lookback_days", 21) if selected_strat == "mean_reversion" else 21
+    raw_temp = port.get("temperature")
+    temp_default = 0.5 if raw_temp is None else raw_temp
+    temp_val = (
+        _p("temperature", temp_default)
+        if selected_portfolio == "signal_tilted"
+        else temp_default
+    )
+
     return {
-        "strategy": _p("strategy", strat.get("name", "momentum_12_1")),
-        "portfolio": _p("portfolio", port.get("method", "inverse_vol")),
+        "strategy": selected_strat,
+        "portfolio": selected_portfolio,
+        "temperature": temp_val,
         "benchmark": _p("benchmark", bm.get("name", "niftybees")),
         "universe": _p("universe", uni.get("name", "nifty50")),
         "start_date": _p("start_date", bt.get("start_date", "2022-01-01")),
@@ -242,19 +292,26 @@ def _query_values(request: Request, base_cfg: dict[str, Any]) -> dict[str, Any]:
         "rebalance_every": _p("rebalance_every", bt.get("rebalance_every", 21)),
         "execution_timing": _p("execution_timing", bt.get("execution_timing", "close")),
         "risk_free_rate": _p("risk_free_rate", metrics_cfg.get("risk_free_rate", 0.065)),
-        "top_k": _p("top_k", port.get("top_k", 10)),
+        "top_k": _p("top_k", port.get("top_k", 15)),
         "buffer_k": _p("buffer_k", port.get("buffer_k") or ""),
         "min_trade_delta": _p("min_trade_delta", port.get("min_trade_delta", 0.0)),
         "cov_estimator": _p("cov_estimator", port.get("cov_estimator", "ledoit_wolf")),
         "vol_lookback_days": _p("vol_lookback_days", port.get("vol_lookback_days", 60)),
         "max_weight": _p("max_weight", port.get("max_weight", 0.20)),
-        "cash_buffer": _p("cash_buffer", port.get("cash_buffer", 0.05)),
-        "target_annual_vol": _p("target_annual_vol", port.get("target_annual_vol", 0.10)),
-        "lookback_days": _p("lookback_days", strat.get("lookback_days", 252)),
+        "cash_buffer": _p("cash_buffer", port.get("cash_buffer", 0.0)),
+        "target_annual_vol": _p("target_annual_vol", default_target_vol),
+        "lookback_days": long_lookback_val,
         "skip_recent_days": _p("skip_recent_days", strat.get("skip_recent_days", 21)),
+        "vol_measure": _p("vol_measure", strat.get("vol_measure", "downside")),
         "arima_p": _p("arima_p", strat.get("arima_p", 2)),
-        "fit_window": _p("fit_window", strat.get("fit_window", 60)),
-        "forecast_horizon": _p("forecast_horizon", strat.get("forecast_horizon", 1)),
+        "fit_window": _p("fit_window", strat.get("fit_window", 252)),
+        "forecast_horizon": _p("forecast_horizon", strat.get("forecast_horizon", 21)),
+        "ridge_alpha": _p("ridge_alpha", strat.get("ridge_alpha", 5.0)),
+        "rev_lookback_days": rev_lookback_val,
+        "vol_window": _p("vol_window", strat.get("vol_window", 60)),
+        "momentum_lookback": _p("momentum_lookback", strat.get("momentum_lookback", 252)),
+        "reversion_lookback": _p("reversion_lookback", strat.get("reversion_lookback", 21)),
+        "low_vol_lookback": _p("low_vol_lookback", strat.get("low_vol_lookback", 252)),
     }
 
 
@@ -301,8 +358,26 @@ async def compare_signals_api(
     start_date = _parse_iso_date(params.get("start_date") or "2022-01-01", "start_date")
     raw_end = params.get("end_date")
     end_date = _parse_iso_date(raw_end, "end_date") if raw_end not in (None, "") else None
-    sample_every = int(_parse_bounded_number(params.get("sample_every") or 21, "sample_every", int, 1, 252))
-    primary_horizon = int(_parse_bounded_number(params.get("primary_horizon") or sample_every, "primary_horizon", int, 1, 252))
+    raw_sample = params.get("sample_every")
+    sample_every = int(
+        _parse_bounded_number(
+            21 if raw_sample in (None, "") else raw_sample,
+            "sample_every",
+            int,
+            1,
+            252,
+        )
+    )
+    raw_horizon = params.get("primary_horizon")
+    primary_horizon = int(
+        _parse_bounded_number(
+            sample_every if raw_horizon in (None, "") else raw_horizon,
+            "primary_horizon",
+            int,
+            1,
+            252,
+        )
+    )
 
     job = job_manager.submit_signal_comparison_job(
         {

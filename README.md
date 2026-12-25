@@ -9,12 +9,12 @@ A systematic, **multi-strategy** backtesting framework for the NSE NIFTY 50 univ
 
 ## Features
 
-- **Decoupled Alpha & Portfolio Architecture** — `AlphaModel` (signal scoring) is cleanly decoupled from `PortfolioConstructor` (`conf/portfolio/*.yaml`) via `ComposedStrategy`. Run controlled ablations across **5 built-in constructors** (`equal_weight`, `inverse_vol`, `signal_tilted`, `min_variance`, `risk_parity`) with pure-NumPy analytical **Ledoit-Wolf shrinkage** / EWMA covariance and **turnover controls** (rank-based hysteresis `buffer_k` and trade deadband `min_trade_delta`).
+- **Decoupled Alpha & Portfolio Architecture** — 5 built-in `AlphaModel` strategies (`multi_factor` default, `mean_reversion`, `low_vol`, `momentum_12_1`, Ridge `arima`) are cleanly decoupled from 5 `PortfolioConstructor` models (`equal_weight`, `inverse_vol`, `signal_tilted`, `min_variance`, `risk_parity`) via `ComposedStrategy`. Includes pure-NumPy analytical **Ledoit-Wolf shrinkage** / EWMA covariance, **full 100% weight reconciliation** (`top_k=15`, `cash_buffer=0.0`, `target_annual_vol=null` by default, with explicit `CASH (T-Bill / Reserve)` + `100.00%` total rows), and **turnover controls** (rank-based hysteresis `buffer_k` and trade deadband `min_trade_delta`).
 - **Pre-Backtest & Embedded Signal Lab (`SignalAnalyzer`)** — persists full rebalance signal panels (`date × symbol`) to compute **Spearman Rank IC**, Pearson IC, **ICIR**, t-stat, hit rate, **multi-horizon IC decay** (`1d / 5d / 10d / 21d / 63d`), **Q1–Q5 quintile return spreads & monotonicity**, lag-1 **rank autocorrelation**, and **cross-signal correlation matrices** via CLI (`python -m nifty_quant.research.signals`), Python API, or Web UI (`POST /api/signals/compare`).
 - **Integrated Dual Benchmarks & Deep Diagnostics** — compares every backtest against both a configurable market benchmark (default **`NIFTYBEES.NS`** TRI proxy, or `^NSEI`) and a zero-download **Dynamic Equal-Weight NIFTY 50** baseline (with automatic fallback on ticker failure). Computes **Alpha, Beta, Tracking Error, Information Ratio, Up/Down Capture, Active Share**, **Tail Risk** (Skew, Excess Kurtosis, 95%/99% CVaR, Ulcer Index), **Top-5 Drawdown Episodes**, **Rolling 6M Stability**, **Monthly Return Heatmap**, and **Gross-to-Net Cost/Cash Attribution**.
 - **Library-First Python Research API** — Hydra-free `nifty_quant.research` (`run_backtest`, `analyze_signal`, `compare_signals`) safe for Jupyter notebooks and parallel parameter loops.
-- **Survivorship Bias-Free Dynamic Universe** — tracks official semi-annual NSE reconstitutions and corporate actions (2019–2026), triggering immediate exit when a held stock leaves the index or delists.
-- **Research-Grade Simulation Accounting** — dynamically sizes pre-evaluation warmup windows and excludes warmup bars from returns/metrics; models true **share-drifting weights** between rebalances with drift-inclusive turnover and NAV-scaled costs; supports both **Close (`T`)** and **Next Open (`T+1`)** execution using split/dividend-adjusted OHLCV.
+- **Survivorship Bias-Free Dynamic Universe** — tracks official semi-annual NSE reconstitutions, corporate actions, and ticker rename aliases (`LTIM.NS → LTM.NS`, `IBULHSGFIN.NS → SAMMAANCAP.NS`) across 2019–2026, triggering immediate exit when a held stock leaves the index or delists.
+- **Research-Grade Simulation Accounting** — dynamically sizes pre-evaluation warmup windows and excludes warmup bars from returns/metrics; models true **share-drifting weights** between rebalances with drift-inclusive turnover, NAV-scaled costs, and **daily risk-free (`Rf`) yield accrual on idle cash reserves**; supports both **Close (`T`)** and **Next Open (`T+1`)** execution using split/dividend-adjusted OHLCV.
 - **Data Coverage & Integrity Audit** — every run emits a `DataAudit` summary reporting loaded vs. expected constituents, missing/delisted symbols, bounded interior stale-price fills, execution timing, benchmark fallbacks, and explicit warnings if `start_date` precedes the verified March 2019 reconstitution timeline.
 - **Calibrated Risk Metrics** — wires `conf/metrics/standard.yaml` (`Rf = 6.50%`, 252 trading days), target semi-deviation Sortino ratio, and annualized one-way turnover consistently across CLI, dashboard, and `benchmark.py`.
 - **Corporate-Action-Safe Interval Data Cache** — stores full OHLCV per symbol, uses inclusive date boundaries, checks overlapping stitch anchors to auto-refresh full symbol history on retroactive split/dividend restatements, and avoids freezing incomplete intraday `date.today()` bars.
@@ -22,49 +22,81 @@ A systematic, **multi-strategy** backtesting framework for the NSE NIFTY 50 univ
 
 ---
 
-## Backtest Results (Jan 2022 – Dec 2026)
+## Backtest Results
 
-All strategy runs below use the exact same warmup-free evaluation window (**2022-01-03 → 2026-12-23**, 1,229 trading days), share-drifting portfolio accounting, NAV-scaled brokerage (3 bps) + slippage (5 bps), `Rf = 6.50%`, and 252 trading days/year:
+All strategy runs below use warmup-free evaluation windows, the default `inverse_vol` portfolio constructor (`top_k = 15`, `max_weight = 0.20`, `cash_buffer = 0.0`, `target_annual_vol = null` — 100% invested), share-drifting accounting, NAV-scaled brokerage (3 bps) + slippage (5 bps), risk-free cash accrual (`Rf = 6.50%`), and 252 trading days/year.
 
-| Metric | Momentum 12-1 (Close) | Momentum 12-1 (Next Open) | Low Volatility (Close) | Low Volatility (Next Open) | AR(2) OLS (1d) | AR(2) OLS (21d) | NIFTY 50 (`^NSEI`, PR) | `NIFTYBEES.NS` (TRI proxy) |
+### Default Window (Jan 2022 – Dec 2026: `2022-01-03 → 2026-12-24`, 1,230 days)
+
+| Metric | Multi-Factor (Close, default) | Multi-Factor (Next Open) | Mean Reversion (Close) | Low Vol Downside (Close) | Low Vol Downside (Next Open) | Momentum 12-1 (Close) | AR(2) Ridge (252d / 21d) | `NIFTYBEES.NS` (TRI proxy) | NIFTY 50 (`^NSEI`, PR) | EW NIFTY 50 (Dynamic) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Total return | **+68.33%** | +63.94% | **+69.65%** | +63.25% | +59.76% | +48.69% | +65.74% | +51.28% | +43.43% | +78.59% |
+| Annual return (252d) | +11.26% | +10.66% | **+11.44%** | +10.56% | +10.07% | +8.47% | +10.91% | +8.85% | +7.67% | +12.62% |
+| Annual volatility | 13.79% | 13.78% | 14.39% | **11.88%** | **11.85%** | 16.36% | 15.83% | 12.60% | 13.81% | 13.83% |
+| Downside vol (MAR=`Rf`) | 9.83% | 9.83% | 10.16% | **8.46%** | **8.46%** | 12.19% | 11.78% | 8.92% | 9.91% | 9.94% |
+| Sharpe ratio (`Rf = 6.5%`) | **+0.37** | +0.33 | **+0.37** | +0.36 | +0.32 | +0.18 | +0.32 | +0.22 | +0.13 | +0.46 |
+| Sortino ratio | +0.52 | +0.47 | **+0.53** | +0.50 | +0.45 | +0.24 | +0.43 | +0.31 | +0.19 | +0.64 |
+| Max drawdown | −19.28% | −21.02% | −18.55% | −18.55% | **−18.21%** | −25.73% | −24.04% | −15.73% | −16.47% | −17.96% |
+| Calmar ratio | +0.58 | +0.51 | **+0.62** | +0.57 | +0.55 | +0.33 | +0.45 | +0.56 | +0.47 | +0.70 |
+| Alpha p.a. (vs TRI) | +2.45% | +1.93% | **+2.61%** | +2.01% | +1.56% | −0.09% | +2.20% | — | — | — |
+| Turnover (p.a., 1-way) | 680.89% | 672.75% | 892.41% | **173.91%** | 180.63% | 321.08% | 303.86% | — | — | — |
+
+### Full Verified Dynamic Timeline (Apr 2019 – Dec 2026: `2019-04-01 → 2026-12-24`, 1,912 days)
+
+Strictly post-reconstitution timeline (`>= 2019-03-29`, zero warmup cash days, zero pre-timeline survivorship projection):
+
+| Metric | Multi-Factor (Close) | Mean Reversion (Close) | Low Vol Downside (Close) | Momentum 12-1 (Close) | AR(2) Ridge (252d / 21d) | `NIFTYBEES.NS` (TRI proxy) | NIFTY 50 (`^NSEI`, PR) | EW NIFTY 50 (Dynamic) |
 |---|---|---|---|---|---|---|---|---|
-| Total return | **+46.93%** | +36.37% | +39.43% | +39.16% | +17.08% | +22.32% | +44.82% | +52.25% |
-| Annual return (252d) | **+8.21%** | +6.57% | +7.05% | +7.01% | +3.29% | +4.22% | +7.90% | +9.03% |
-| Annual volatility | 10.85% | 10.84% | 10.40% | **10.30%** | 10.90% | 10.41% | 13.82% | 12.62% |
-| Downside vol (MAR=`Rf`) | 8.05% | 8.05% | 7.49% | **7.45%** | 8.14% | 7.51% | 9.91% | 8.93% |
-| Sharpe ratio (`Rf = 6.5%`) | **0.18** | 0.04 | 0.08 | 0.08 | −0.25 | −0.18 | 0.15 | 0.23 |
-| Sortino ratio | **0.25** | 0.06 | 0.11 | 0.11 | −0.33 | −0.24 | 0.21 | 0.33 |
-| Max drawdown | **−17.62%** | −22.13% | −21.49% | −23.27% | −23.73% | −20.82% | −16.47% | −15.73% |
-| Calmar ratio | **0.47** | 0.30 | 0.33 | 0.30 | 0.14 | 0.20 | 0.48 | 0.57 |
-| Turnover (p.a., 1-way) | 264.36% | 245.61% | 183.16% | **182.21%** | 655.87% | 473.14% | — | — |
-| Observations | 1,229 days | 1,229 days | 1,229 days | 1,229 days | 1,229 days | 1,229 days | 1,227 days | 1,225 days |
+| Total return | +169.23% | +156.36% | **+174.60%** | +137.94% | +130.30% | +136.35% | +116.64% | +190.76% |
+| Annual return (252d) | +13.94% | +13.21% | **+14.24%** | +12.10% | +11.62% | +12.00% | +10.73% | +15.11% |
+| Annual volatility | 17.70% | 18.99% | **14.68%** | 18.51% | 18.19% | 15.59% | 17.42% | 17.37% |
+| Sharpe ratio (`Rf = 6.5%`) | +0.46 | +0.41 | **+0.54** | +0.36 | +0.34 | +0.39 | +0.30 | +0.52 |
+| Sortino ratio | +0.62 | +0.55 | **+0.75** | +0.49 | +0.46 | +0.53 | +0.41 | +0.71 |
+| Max drawdown | −37.64% | −44.15% | **−29.26%** | −35.04% | −33.20% | −36.34% | −38.44% | −39.16% |
+| Calmar ratio | +0.37 | +0.30 | **+0.49** | +0.35 | +0.35 | +0.33 | +0.28 | +0.39 |
+| Alpha p.a. / Beta (vs TRI) | +2.08% / 1.00 | +1.25% / 1.07 | **+3.08% / 0.80** | +0.46% / 1.02 | +0.30% / 0.97 | — | — | — |
+| Turnover (p.a., 1-way) | 680.25% | 906.31% | **165.96%** | 314.53% | 319.04% | — | — | — |
 
-> **Data Audit Note:** 58 of 60 expected dynamic NIFTY 50 constituents loaded from Yahoo Finance over 2022–2026 (`HDFC.NS` and `LTIM.NS` returned no Yahoo data and are surfaced in `DataAudit.warnings`). Notice also that `^NSEI` is a Price Return Index (ex-dividends), whereas `NIFTYBEES.NS` approximates NIFTY 50 Total Return (TRI). Results include brokerage and slippage costs. Not financial advice.
+> **Data Audit Note:** 60 of 61 expected dynamic NIFTY 50 constituents loaded over 2022–2026 and 66 of 67 over Apr 2019–2026 (`HDFC.NS`, merged into `HDFCBANK.NS`, returns no Yahoo Finance data and is surfaced in `DataAudit.warnings`; renamed tickers `LTIM.NS → LTM.NS` and `IBULHSGFIN.NS → SAMMAANCAP.NS` are resolved via `symbol_aliases`). Multi-bar corporate-action price spikes (e.g., `NIFTYBEES.NS` on `2019-12-19/20`) are automatically filtered during data hygiene. Notice that `^NSEI` is a Price Return Index (ex-dividends), whereas `NIFTYBEES.NS` approximates NIFTY 50 Total Return (TRI). Results include brokerage and slippage costs. Not financial advice.
 
-### Portfolio Constructor Ablation (`momentum_12_1`, 2022–2026 vs. `NIFTYBEES.NS`)
+### Portfolio Constructor Ablation (`multi_factor`, 2022–2026 vs. `NIFTYBEES.NS`)
 
-Decoupling alpha generation from `conf/portfolio/*.yaml` enables controlled ablations holding the exact same `momentum_12_1` signal constant (Ledoit-Wolf shrinkage vol-target `10%`, `Rf = 6.50%`):
+Decoupling alpha generation from `conf/portfolio/*.yaml` enables controlled ablations holding the exact same `multi_factor` signal constant (`top_k = 15`, `max_weight = 0.20`, `cash_buffer = 0.0`, `target_annual_vol = null`, Ledoit-Wolf shrinkage covariance, `Rf = 6.50%`):
 
 | Portfolio Constructor | Total Return | Annual Return | Ann. Vol | Sharpe | Max DD | Turnover p.a. | Alpha p.a. | Beta | Info Ratio | Active Share (EW) | Cost Drag |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| `equal_weight` | +46.89% | +8.20% | 11.70% | +0.18 | **−17.11%** | 260.7% | −0.02% | 0.72 | −0.10 | 79.8% | 45.2 bps/yr |
-| **`inverse_vol`** | **+51.57%** | **+8.90%** | **11.61%** | **+0.23** | −18.71% | 278.0% | **+0.60%** | 0.72 | **−0.03** | 79.8% | 48.6 bps/yr |
-| `inverse_vol` (`buffer_k=15`) | +31.21% | +5.73% | 11.63% | −0.02 | −24.65% | **174.3%** | −2.37% | 0.73 | −0.40 | 79.9% | **29.5 bps/yr** |
-| `signal_tilted` (`temp=0.5`) | +35.29% | +6.39% | 11.86% | +0.03 | −17.42% | 258.9% | −1.62% | 0.70 | −0.28 | 79.8% | 44.2 bps/yr |
-| `min_variance` (SLSQP) | +48.87% | +8.50% | 11.63% | +0.20 | −24.32% | 386.7% | +0.29% | 0.70 | −0.07 | 83.2% | 67.4 bps/yr |
-| `risk_parity` (ERC) | +49.14% | +8.54% | 11.67% | +0.20 | −19.84% | 286.6% | +0.28% | 0.72 | −0.07 | 79.8% | 49.9 bps/yr |
+| **`equal_weight`** | **+72.04%** | **+11.76%** | 14.41% | **+0.39** | −19.70% | 680.4% | **+2.89%** | 1.00 | **+0.41** | 69.8% | 122.4 bps/yr |
+| `inverse_vol` (default) | +68.33% | +11.26% | 13.79% | +0.37 | −19.28% | 680.9% | +2.45% | 0.96 | +0.35 | 69.8% | 121.9 bps/yr |
+| `inverse_vol` (`buffer_k=20`) | +67.43% | +11.14% | 13.61% | +0.37 | −20.30% | **529.1%** | +2.37% | 0.94 | +0.33 | 69.8% | **94.5 bps/yr** |
+| `signal_tilted` (`temp=0.5`, rank) | +59.20% | +10.00% | 14.69% | +0.28 | −22.57% | 783.1% | +1.35% | 0.99 | +0.17 | 69.8% | 138.8 bps/yr |
+| `min_variance` (SLSQP) | +56.21% | +9.57% | **12.92%** | +0.27 | −21.36% | 766.9% | +1.18% | **0.83** | +0.09 | 77.5% | 135.3 bps/yr |
+| `risk_parity` (ERC) | +65.91% | +10.93% | 13.61% | +0.35 | **−19.17%** | 695.5% | +2.19% | 0.94 | +0.30 | 69.8% | 124.2 bps/yr |
 
-### Cross-Signal Diagnostics (21d Horizon, 2022–2026)
+### Cross-Signal Diagnostics (21d Horizon)
 
-Generated via `uv run python -m nifty_quant.research.signals --compare --start 2022-01-01 --end 2026-12-23`:
+Generated via `uv run python -m nifty_quant.research.signals --compare --start 2019-04-01 --end 2026-12-24` (92 rebalances) and `--start 2022-01-01 --end 2026-12-24` (59 rebalances):
+
+**Full Verified Timeline (Apr 2019 – Dec 2026, 92 rebalances):**
 
 | Signal | Mean Rank IC (21d) | ICIR | Hit Rate | Q5 − Q1 Spread (p.a.) | Monotonicity | Rank Autocorr (lag 1) |
 |---|---|---|---|---|---|---|
-| `momentum_12_1` | −0.0236 | −0.105 | 41.4% | **+1.00%** | −0.20 | +0.884 |
-| `low_vol` | −0.0115 | −0.050 | **46.6%** | −8.16% | −0.60 | **+0.977** |
-| `arima` | −0.0487 | −0.297 | 41.4% | −10.50% | −0.70 | +0.204 |
+| `mean_reversion` | **+0.0244** | **+0.123** | 57.1% | +1.66% | **+0.80** | −0.027 |
+| `multi_factor` | +0.0189 | +0.091 | 52.7% | **+4.61%** | +0.10 | +0.394 |
+| `arima` (Ridge) | +0.0135 | +0.055 | **59.3%** | −0.92% | +0.00 | +0.886 |
+| `momentum_12_1` | +0.0095 | +0.041 | 50.5% | −1.87% | −0.10 | +0.888 |
+| `low_vol` (downside) | −0.0087 | −0.035 | 46.2% | −5.33% | −0.30 | **+0.968** |
 
-Pairwise cross-sectional Spearman rank correlations: `arima ↔ low_vol = +0.003`, `low_vol ↔ momentum_12_1 = −0.115`, `arima ↔ momentum_12_1 = +0.164`.
+**Default Window (Jan 2022 – Dec 2026, 59 rebalances):**
+
+| Signal | Mean Rank IC (21d) | ICIR | Hit Rate | Q5 − Q1 Spread (p.a.) | Monotonicity | Rank Autocorr (lag 1) |
+|---|---|---|---|---|---|---|
+| `mean_reversion` | **+0.0089** | **+0.047** | 48.3% | **+5.51%** | **+0.30** | −0.008 |
+| `arima` (Ridge) | −0.0084 | −0.042 | 43.1% | −3.57% | −0.20 | +0.885 |
+| `low_vol` (downside) | −0.0089 | −0.040 | **50.0%** | −7.32% | −0.30 | **+0.965** |
+| `multi_factor` | −0.0143 | −0.072 | 44.8% | −6.42% | −0.50 | +0.399 |
+| `momentum_12_1` | −0.0230 | −0.103 | 43.1% | +0.98% | −0.20 | +0.883 |
+
+Key pairwise cross-sectional Spearman rank correlations (Apr 2019 – Dec 2026): `mean_reversion ↔ momentum_12_1 = −0.009`, `mean_reversion ↔ low_vol = −0.077`, `low_vol ↔ momentum_12_1 = +0.203`, `arima ↔ momentum_12_1 = +0.882`, and `multi_factor` blends all three orthogonal pillars (`+0.591` with `mean_reversion`, `+0.637` with `momentum_12_1`, `+0.469` with `low_vol`).
 
 ---
 
@@ -90,14 +122,42 @@ uv run python benchmark_fit_time.py
 
 Signal generation (`conf/strategy/*.yaml`) is decoupled from portfolio sizing (`conf/portfolio/*.yaml`). Legacy `strategy.top_k=...` / `strategy.max_weight=...` CLI overrides are automatically translated to `portfolio.*` with a deprecation log.
 
+### `multi_factor` (default)
+
+Cross-sectional rank-standardized composite blending three orthogonal equity premia: short-term mean reversion (`0.40`), medium-term 12-1 momentum (`0.35`), and defensive downside low-volatility (`0.25`).
+
+```yaml
+# conf/strategy/multi_factor.yaml
+name: multi_factor
+momentum_lookback: 252
+skip_recent_days: 21
+reversion_lookback: 21
+low_vol_lookback: 252
+reversion_weight: 0.40
+momentum_weight: 0.35
+low_vol_weight: 0.25
+```
+
+### `mean_reversion`
+
+Volatility-scaled short-term reversal (Jegadeesh 1990): ranks large-cap NIFTY 50 constituents by the negative of trailing `lookback_days` return normalized by trailing `vol_window` realized volatility so transient pullbacks are favored without loading on distressed names.
+
+```yaml
+# conf/strategy/mean_reversion.yaml
+name: mean_reversion
+lookback_days: 21
+vol_window: 60
+```
+
 ### `low_vol`
 
-Ranks NIFTY 50 stocks by trailing realized return volatility (higher inverse volatility = lower risk).
+Ranks NIFTY 50 stocks by inverse trailing volatility (higher `INV VOL` decimal score = lower risk). Defaults to `vol_measure: downside` (downside semi-volatility) so upside rallies are not penalized, with `vol_measure: total` available as an option.
 
 ```yaml
 # conf/strategy/low_vol.yaml
 name: low_vol
 lookback_days: 252
+vol_measure: downside
 ```
 
 ### `momentum_12_1`
@@ -113,13 +173,13 @@ skip_recent_days: 21
 
 ### `arima`
 
-Fits an AR(p) model on each stock's log-return history (excluding sparse/pre-IPO tickers rather than filling missing returns with zero), computes a cumulative `forecast_horizon`-step return forecast, and selects symbols with positive expected return forecasts.
+Fits a scale-invariant Ridge-regularized AR(p) model (or statsmodels ARIMA via `method=mle`) on each stock's log-return history (excluding sparse/pre-IPO tickers rather than filling missing returns with zero), computes an iterated cumulative `forecast_horizon`-step return forecast, and selects symbols with positive expected return forecasts.
 
 Two fitting methods:
 
 | `method` | Engine | Speed | Notes |
 |---|---|---|---|
-| `ols` (default) | Batched numpy einsum + solve | ~0.20–0.35 ms / step (~23,000× faster) | Pure AR(p); supports iterated multi-step `forecast_horizon` |
+| `ols` (default) | Batched numpy einsum + Ridge solve | ~0.20–0.35 ms / step (~23,000× faster) | Pure AR(p) with scale-invariant lag shrinkage (`ridge_alpha`) and multi-step `forecast_horizon` |
 | `mle` | statsmodels ARIMA(p,d,q) | ~8.1 s / step | Full ARIMA with MA terms |
 
 ```yaml
@@ -129,20 +189,21 @@ method: ols
 arima_p: 2
 arima_d: 0
 arima_q: 0
-fit_window: 60
-forecast_horizon: 1
+fit_window: 252
+forecast_horizon: 21
+ridge_alpha: 5.0
 max_workers: 4
 ```
 
 ### Portfolio Constructors (`conf/portfolio/*.yaml`)
 
-All 5 constructors share rank hysteresis (`buffer_k`), weight deadband (`min_trade_delta`), strict `max_weight` caps, `cash_buffer`, and Ledoit-Wolf / EWMA / Sample covariance volatility targeting:
+All 5 constructors default to **`top_k: 15`**, **`max_weight: 0.20`**, **`cash_buffer: 0.0`**, **`target_annual_vol: null`** (fully invested 100.00% equity unless explicitly configured otherwise), and share rank hysteresis (`buffer_k`), weight deadband (`min_trade_delta`), strict iterative `max_weight` caps, and Ledoit-Wolf / EWMA / Sample covariance volatility targeting:
 
 | Config | Method | Description |
 |---|---|---|
 | `portfolio=equal_weight` | `equal_weight` | Equal `1/K` raw weights (baseline to isolate selection alpha) |
 | `portfolio=inverse_vol` | `inverse_vol` | Inverse trailing realized volatility (default) |
-| `portfolio=signal_tilted` | `signal_tilted` | Winsorized (±3σ) cross-sectional z-score softmax tilt (`temperature`) |
+| `portfolio=signal_tilted` | `signal_tilted` | Outlier-resistant cross-sectional rank-standardized softmax tilt (`temperature`, default `0.5`, exposed in the web UI) |
 | `portfolio=min_variance` | `min_variance` | Long-only Minimum Variance via SLSQP over shrinkage covariance |
 | `portfolio=risk_parity` | `risk_parity` | Long-only Equal Risk Contribution (ERC) via SLSQP over shrinkage covariance |
 
@@ -161,17 +222,20 @@ uv sync
 ### Run a backtest & Signal Lab
 
 ```bash
-# Run Momentum 12-1 with Risk Parity, rank hysteresis (buffer_k=15), and NIFTYBEES TRI benchmark
-uv run python main.py strategy=momentum_12_1 portfolio=risk_parity portfolio.buffer_k=15 benchmark=niftybees
+# Run default Multi-Factor Composite with Inverse-Vol sizing and NIFTYBEES TRI benchmark
+uv run python main.py
 
-# Run compact backtest metrics CLI with Next-Open (T+1) execution and Min-Variance
-uv run python -m nifty_quant.main strategy=momentum_12_1 portfolio=min_variance backtest.execution_timing=next_open
+# Run Multi-Factor with Risk Parity, rank hysteresis (buffer_k=20), and NIFTYBEES TRI benchmark
+uv run python main.py strategy=multi_factor portfolio=risk_parity portfolio.buffer_k=20 benchmark=niftybees
+
+# Run compact backtest metrics CLI with Next-Open (T+1) execution and Downside Low-Vol
+uv run python -m nifty_quant.main strategy=low_vol portfolio=inverse_vol backtest.execution_timing=next_open
 
 # Run Standalone Signal Lab (IC decay across 1d/5d/10d/21d/63d & Q1-Q5 quintiles)
-uv run python -m nifty_quant.research.signals --strategy momentum_12_1 --start 2022-01-01
+uv run python -m nifty_quant.research.signals --strategy multi_factor --start 2022-01-01
 
-# Compare ALL registered alpha signals & print cross-signal Spearman correlation matrix
-uv run python -m nifty_quant.research.signals --compare --start 2022-01-01
+# Compare ALL 5 registered alpha signals & print cross-signal Spearman correlation matrix
+uv run python -m nifty_quant.research.signals --compare --start 2019-04-01
 
 # Standalone NIFTY 50 benchmark comparison (^NSEI Price Return or NIFTYBEES.NS TRI proxy)
 uv run python benchmark.py --ticker NIFTYBEES.NS --start 2022-01-01 --rf 0.065
@@ -182,18 +246,18 @@ uv run python benchmark.py --ticker NIFTYBEES.NS --start 2022-01-01 --rf 0.065
 ```python
 from nifty_quant.research import run_backtest, analyze_signal, compare_signals
 
-# Hydra-free programmatic backtest with full diagnostics & signal panel
+# Hydra-free programmatic backtest with full diagnostics & signal panel (default strategy="multi_factor")
 snap = run_backtest(
-    strategy="momentum_12_1",
+    strategy="multi_factor",
     portfolio="risk_parity",
     benchmark="niftybees",
     start_date="2022-01-01",
-    portfolio_params={"top_k": 10, "buffer_k": 15, "min_trade_delta": 0.01},
+    portfolio_params={"top_k": 15, "buffer_k": 20, "min_trade_delta": 0.01},
 )
 print(snap.metrics, snap.diagnostics.active_vs_primary, snap.signal_diagnostics)
 
 # Evaluate raw alpha signals & pairwise rank correlations without portfolio simulation
-cmp = compare_signals(start_date="2022-01-01", sample_every=21)
+cmp = compare_signals(start_date="2019-04-01", sample_every=21)
 print(cmp.correlation_matrix)
 ```
 
@@ -294,11 +358,11 @@ Nifty-Quant/
 │   ├── execution/india_equities.yaml  # Brokerage + slippage
 │   ├── metrics/standard.yaml          # Risk-free rate (6.5%) & annualization (252)
 │   ├── portfolio/                     # equal_weight, inverse_vol, signal_tilted, min_variance, risk_parity
-│   ├── strategy/                      # Signal-only configs: arima, low_vol, momentum_12_1
+│   ├── strategy/                      # Signal-only configs: multi_factor, mean_reversion, low_vol, momentum_12_1, arima
 │   ├── universe/
 │   │   ├── nifty50.yaml               # Dynamic universe config (survivorship bias-free)
 │   │   ├── nifty50_dynamic.yaml       # Alias config (same timeline, different name)
-│   │   └── nifty50_timeline.json      # Verified historical reconstitutions (2019-2026)
+│   │   └── nifty50_timeline.json      # Verified historical reconstitutions & rename aliases (2019-2026)
 ├── nifty_quant/
 │   ├── main.py                        # Compact backtest CLI entry point
 │   ├── application/
@@ -306,12 +370,12 @@ Nifty-Quant/
 │   │   └── job_manager.py             # Async job queue (backtests + signal comparison)
 │   ├── bootstrap/config_schema.py     # Config dataclasses
 │   ├── domain/
-│   │   ├── backtest/engine.py         # Share-drifting engine persisting signal_panel & gross_returns
+│   │   ├── backtest/engine.py         # Share-drifting engine with Rf cash yield, signal_panel & gross_returns
 │   │   ├── benchmarks.py              # Dual benchmarks (NIFTYBEES/ticker + Dynamic Equal-Weight)
 │   │   ├── diagnostics.py             # Active/tail metrics, drawdowns, rolling, heatmap, attribution
 │   │   ├── portfolio/                 # Covariance shrinkage + 5 PortfolioConstructor models + registry
 │   │   ├── signals/                   # SignalAnalyzer (IC decay, quintiles, rank correlation)
-│   │   ├── strategies/                # AlphaModel, ComposedStrategy, momentum_12_1, low_vol, arima
+│   │   ├── strategies/                # AlphaModel, ComposedStrategy, multi_factor, mean_reversion, low_vol, momentum_12_1, arima
 │   │   ├── universe/                  # DynamicUniverseProvider + factory
 │   │   ├── metrics.py                 # Performance metrics (Rf-aware Sharpe, semi-dev Sortino)
 │   │   └── models.py                  # BacktestResult & DataAudit dataclasses
@@ -346,6 +410,7 @@ from nifty_quant.domain.strategies.registry import register
 @register("my_strategy")
 class MyStrategy(Strategy):
     signal_label: str = "MY SIGNAL"
+    signal_format: str = "percent"  # "percent" or "decimal"
     rank_note: str = "Ranked by custom signal score."
 
     @property
@@ -377,15 +442,29 @@ uv run python main.py strategy=my_strategy
 
 ```yaml
 defaults:
-  - strategy: momentum_12_1   # low_vol | momentum_12_1 | arima
-  - portfolio: inverse_vol    # equal_weight | inverse_vol | signal_tilted | min_variance | risk_parity
-  - benchmark: niftybees      # niftybees | nifty50_pr | equal_weight
-  - backtest: monthly
   - universe: nifty50         # survivorship bias-free dynamic universe
   - data: yahoo
+  - strategy: multi_factor    # multi_factor | mean_reversion | low_vol | momentum_12_1 | arima
+  - portfolio: inverse_vol    # equal_weight | inverse_vol | signal_tilted | min_variance | risk_parity
+  - benchmark: niftybees      # niftybees | nifty50_pr | equal_weight
   - execution: india_equities
+  - backtest: monthly
   - metrics: standard
   - runtime: default
+```
+
+### `conf/portfolio/inverse_vol.yaml` — default portfolio sizing & risk overlays
+
+```yaml
+method: inverse_vol
+top_k: 15
+buffer_k: null            # optional rank hysteresis (>= top_k)
+min_trade_delta: 0.0      # optional trade deadband
+vol_lookback_days: 60
+max_weight: 0.20
+cash_buffer: 0.0          # 0.0 = fully invested (100.00% equity)
+target_annual_vol: null   # optional ex-ante vol cap (null = off)
+cov_estimator: ledoit_wolf
 ```
 
 ### `conf/universe/nifty50.yaml` — survivorship bias-free universe
@@ -442,7 +521,7 @@ To avoid repeatedly re-downloading market data from Yahoo Finance on every backt
 1. **Interval Registry (`intervals.json`)**: Tracks the exact closed date intervals `[start, end]` downloaded for each symbol. Never permanently caches `date.today()` so incomplete intraday bars are always refreshed on subsequent runs.
 2. **Inclusive Yahoo Date Handling & OHLCV Storage**: Advances Yahoo Finance's exclusive `end` parameter by 1 day so inclusive date queries never drop boundary rows, and preserves full OHLCV (`open`, `high`, `low`, `close`, `adj_close`, `volume`) for next-open execution and research diagnostics.
 3. **Smart Gap Detection & Stitch Verification**: When querying a date range $[R_{start}, R_{end}]$, it computes missing sub-intervals ($[R_{start}, R_{end}] \setminus \bigcup \mathcal{I}_{covered}$) and anchors each gap against 1 overlapping cached trading date. If Yahoo retroactively restated historical `adj_close` after a split or dividend (`> 0.1%` divergence on the anchor date), the cache automatically triggers a clean full-span replacement for that symbol to prevent artificial jump artifacts.
-4. **Consolidated Per-Symbol Storage**: Each ticker has a single continuous time-series (`data/cache/prices/<SYMBOL>.csv` or `.parquet`) with atomic writes, path-traversal validation, isolated zero-volume spike removal, and date deduplication (`keep="last"`).
+4. **Consolidated Per-Symbol Storage**: Each ticker has a single continuous time-series (`data/cache/prices/<SYMBOL>.csv` or `.parquet`) with atomic writes, path-traversal validation, single-bar and multi-bar split/glitch spike removal (`remove_isolated_price_spikes`), and date deduplication (`keep="last"`).
 5. **Seamless Range Merging**: Newly downloaded intervals are merged with existing overlapping or adjacent date ranges.
 
 ```bash
@@ -509,9 +588,13 @@ classDiagram
         +compute_signals()
         +select_and_weight()
     }
+    class MultiFactorStrategy
+    class MeanReversionStrategy
     class LowVolatilityStrategy
     class Momentum12_1Strategy
     class ARIMAStrategy
+    Strategy <|-- MultiFactorStrategy
+    Strategy <|-- MeanReversionStrategy
     Strategy <|-- LowVolatilityStrategy
     Strategy <|-- Momentum12_1Strategy
     Strategy <|-- ARIMAStrategy
@@ -669,10 +752,10 @@ uv run python benchmark_fit_time.py
 
 ## Known Limitations
 
-- **Upstream Yahoo Finance coverage for delisted/renamed NSE tickers** — Yahoo Finance does not always serve merged or renamed Indian symbols (for example, `HDFC.NS` and `LTIM.NS` currently return empty responses). Every backtest surfaces missing tickers explicitly in `DataAudit.warnings` rather than silently omitting them.
+- **Upstream Yahoo Finance coverage for delisted/merged NSE tickers** — Yahoo Finance does not always serve merged Indian symbols (for example, `HDFC.NS` currently returns empty responses, while renamed tickers such as `LTIM.NS → LTM.NS` and `IBULHSGFIN.NS → SAMMAANCAP.NS` are mapped transparently via `symbol_aliases`). Every backtest surfaces missing tickers explicitly in `DataAudit.warnings` rather than silently omitting them.
 - **Dynamic constituent timeline begins March 2019** — `conf/universe/nifty50_timeline.json` covers verified NSE reconstitutions from `2019-03-29` onward. Requesting an earlier `start_date` projects the earliest snapshot backward and emits an explicit pre-timeline survivorship warning.
 - **Simplified Indian equity cost stack** — `IndiaEquitiesExecutionModel` applies linear brokerage + slippage on actual portfolio NAV and drifted turnover, but does not yet itemize NSE statutory delivery charges (STT, stamp duty, exchange/SEBI fees, GST) or ADV-based market impact.
-- **Idle cash earns 0%** — uninvested capital from `cash_buffer` and volatility targeting currently earns zero overnight yield (no T-bill / LiquidBees accrual).
+- **Simplified risk-free cash yield accrual (`Rf`)** — uninvested capital (from `cash_buffer`, optional `target_annual_vol` de-risking, or leading warmup days) accrues daily risk-free yield at `risk_free_rate / annualization_factor` (default `6.50% / 252`) in both `close` and `next_open` execution modes, modeling a flat T-bill / LiquidBees sleeve without modeling time-varying RBI repo curves, overnight liquidity spreads, or interest taxation.
 
 ---
 
@@ -680,7 +763,7 @@ uv run python benchmark_fit_time.py
 
 ### Web Input Validation, XSS Prevention & Storage Hardening
 
-- **Strict API parameter validation (`nifty_quant/web/app.py`)**: All parameters sent to `POST /api/backtest/run` are validated against explicit allow-lists (`available_strategies()`, universe names, execution timing) and numeric/ISO-date bounds before constructing Hydra overrides; invalid inputs return HTTP 422.
+- **Strict API parameter validation (`nifty_quant/web/app.py`)**: All parameters sent to `POST /api/backtest/run` and `POST /api/signals/compare` are validated against explicit allow-lists (`available_strategies()`, `available_portfolios()`, universe names, execution timing, `vol_measure`, `cov_estimator`) and finite numeric/ISO-date bounds (rejecting booleans, `NaN`/`Inf`, non-integer floats for integer fields, out-of-range `signal_tilted` `temperature ∈ [0.05, 5.0]`, and `buffer_k < top_k`) before constructing Hydra overrides; invalid inputs return HTTP 422.
 - **XSS-safe dashboard rendering (`templates/dashboard.html`)**: Metrics cards, data audit warnings, and holdings rows are built via `document.createElement()`, `textContent`, and `replaceChildren()` with zero `innerHTML` sinks.
 - **Defensive HTTP headers (`nifty_quant/web/app.py`)**: All responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, and `Referrer-Policy: same-origin`.
 - **Cache path traversal protection (`nifty_quant/infrastructure/data/local_price_store.py`)**: Symbol filenames are sanitized and strictly verified to resolve inside `prices_dir`.

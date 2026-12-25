@@ -1,9 +1,9 @@
 method: risk_parity
-top_k: 10
+top_k: 15
 buffer_k: null
 min_trade_delta: 0.0
 vol_lookback_days: 60
 max_weight: 0.20
-cash_buffer: 0.05
-target_annual_vol: 0.10
+cash_buffer: 0.0
+target_annual_vol: null
 cov_estimator: ledoit_wolf

@@ -23,8 +23,12 @@
               Low Volatility Anomaly
             {% elif strat == 'momentum_12_1' %}
               Momentum 12-1 Model
+            {% elif strat == 'mean_reversion' %}
+              Mean Reversion (1M Vol-Scaled)
+            {% elif strat == 'multi_factor' %}
+              Multi-Factor Composite
             {% elif strat == 'arima' %}
-              AR / ARIMA Forecast
+              AR / ARIMA Forecast (Ridge)
             {% else %}
               {{ strat | replace("_", " ") | title }}
             {% endif %}
@@ -43,7 +47,7 @@
               <option value="{{ port }}" {% if form_values.portfolio == port %}selected{% endif %}>
                 {% if port == 'equal_weight' %}Equal Weight
                 {% elif port == 'inverse_vol' %}Inverse Volatility
-                {% elif port == 'signal_tilted' %}Signal-Tilted Z-Score
+                {% elif port == 'signal_tilted' %}Signal-Tilted Rank
                 {% elif port == 'min_variance' %}Min Variance (SLSQP)
                 {% elif port == 'risk_parity' %}Risk Parity (ERC)
                 {% else %}{{ port | replace("_", " ") | title }}{% endif %}
@@ -51,6 +55,12 @@
               {% endfor %}
             </select>
           </label>
+          <div class="portfolio-fields {% if form_values.portfolio == 'signal_tilted' %}active-subwindow{% endif %}" id="portfolioSubwindow-signal_tilted" {% if form_values.portfolio != 'signal_tilted' %}style="display:none"{% endif %}>
+            <label>
+              <span>Tilt temperature</span>
+              <input type="number" step="0.05" min="0.05" max="5.0" name="temperature" value="{{ form_values.temperature }}" {% if form_values.portfolio != 'signal_tilted' %}disabled{% endif %}>
+            </label>
+          </div>
           <label>
             <span>Primary benchmark</span>
             <select name="benchmark" id="benchmarkSelect" class="select-input">
@@ -73,7 +83,14 @@
           <div class="field-grid">
             <label>
               <span>Lookback window (days)</span>
-              <input type="number" step="1" min="20" name="lookback_days" value="{{ form_values.lookback_days }}">
+              <input type="number" step="1" min="20" name="lookback_days" value="{{ form_values.lookback_days }}" {% if form_values.strategy != 'low_vol' %}disabled{% endif %}>
+            </label>
+            <label>
+              <span>Volatility measure</span>
+              <select name="vol_measure" class="select-input" {% if form_values.strategy != 'low_vol' %}disabled{% endif %}>
+                <option value="downside" {% if form_values.vol_measure == 'downside' %}selected{% endif %}>Downside Semi-Vol</option>
+                <option value="total" {% if form_values.vol_measure == 'total' %}selected{% endif %}>Total Volatility</option>
+              </select>
             </label>
           </div>
         </div>
@@ -83,11 +100,43 @@
           <div class="field-grid">
             <label>
               <span>Lookback days</span>
-              <input type="number" step="1" min="20" name="lookback_days" value="{{ form_values.lookback_days }}">
+              <input type="number" step="1" min="20" name="lookback_days" value="{{ form_values.lookback_days }}" {% if form_values.strategy != 'momentum_12_1' %}disabled{% endif %}>
             </label>
             <label>
               <span>Skip recent days</span>
-              <input type="number" step="1" min="0" name="skip_recent_days" value="{{ form_values.skip_recent_days }}">
+              <input type="number" step="1" min="0" name="skip_recent_days" value="{{ form_values.skip_recent_days }}" {% if form_values.strategy != 'momentum_12_1' %}disabled{% endif %}>
+            </label>
+          </div>
+        </div>
+
+        <div class="strategy-subwindow strat-fields {% if form_values.strategy == 'mean_reversion' %}active-subwindow{% endif %}" id="subwindow-mean_reversion" {% if form_values.strategy != 'mean_reversion' %}style="display:none"{% endif %}>
+          <p class="field-section-label">Mean Reversion parameters</p>
+          <div class="field-grid">
+            <label>
+              <span>Reversal window (days)</span>
+              <input type="number" step="1" min="2" max="252" name="lookback_days" value="{{ form_values.rev_lookback_days }}" {% if form_values.strategy != 'mean_reversion' %}disabled{% endif %}>
+            </label>
+            <label>
+              <span>Vol scaling window (days)</span>
+              <input type="number" step="1" min="10" max="500" name="vol_window" value="{{ form_values.vol_window }}" {% if form_values.strategy != 'mean_reversion' %}disabled{% endif %}>
+            </label>
+          </div>
+        </div>
+
+        <div class="strategy-subwindow strat-fields {% if form_values.strategy == 'multi_factor' %}active-subwindow{% endif %}" id="subwindow-multi_factor" {% if form_values.strategy != 'multi_factor' %}style="display:none"{% endif %}>
+          <p class="field-section-label">Multi-Factor Composite parameters</p>
+          <div class="field-grid">
+            <label>
+              <span>Momentum lookback</span>
+              <input type="number" step="1" min="20" max="500" name="momentum_lookback" value="{{ form_values.momentum_lookback }}" {% if form_values.strategy != 'multi_factor' %}disabled{% endif %}>
+            </label>
+            <label>
+              <span>Reversal lookback</span>
+              <input type="number" step="1" min="2" max="126" name="reversion_lookback" value="{{ form_values.reversion_lookback }}" {% if form_values.strategy != 'multi_factor' %}disabled{% endif %}>
+            </label>
+            <label>
+              <span>Low-Vol lookback</span>
+              <input type="number" step="1" min="20" max="500" name="low_vol_lookback" value="{{ form_values.low_vol_lookback }}" {% if form_values.strategy != 'multi_factor' %}disabled{% endif %}>
             </label>
           </div>
         </div>
@@ -97,15 +146,19 @@
           <div class="field-grid">
             <label>
               <span>AR order (p)</span>
-              <input type="number" step="1" min="1" max="10" name="arima_p" value="{{ form_values.arima_p }}">
+              <input type="number" step="1" min="1" max="10" name="arima_p" value="{{ form_values.arima_p }}" {% if form_values.strategy != 'arima' %}disabled{% endif %}>
             </label>
             <label>
               <span>Fit window (days)</span>
-              <input type="number" step="5" min="20" name="fit_window" value="{{ form_values.fit_window }}">
+              <input type="number" step="5" min="20" max="500" name="fit_window" value="{{ form_values.fit_window }}" {% if form_values.strategy != 'arima' %}disabled{% endif %}>
             </label>
             <label>
               <span>Forecast horizon (days)</span>
-              <input type="number" step="1" min="1" max="63" name="forecast_horizon" value="{{ form_values.forecast_horizon }}">
+              <input type="number" step="1" min="1" max="63" name="forecast_horizon" value="{{ form_values.forecast_horizon }}" {% if form_values.strategy != 'arima' %}disabled{% endif %}>
+            </label>
+            <label>
+              <span>Ridge penalty (α)</span>
+              <input type="number" step="0.5" min="0" max="100" name="ridge_alpha" value="{{ form_values.ridge_alpha }}" {% if form_values.strategy != 'arima' %}disabled{% endif %}>
             </label>
           </div>
         </div>
@@ -187,8 +240,8 @@
             <input type="number" step="0.01" min="0" max="0.5" name="cash_buffer" value="{{ form_values.cash_buffer }}">
           </label>
           <label>
-            <span>Target vol</span>
-            <input type="number" step="0.01" min="0.01" max="1" name="target_annual_vol" value="{{ form_values.target_annual_vol }}">
+            <span>Target vol (optional)</span>
+            <input type="number" step="0.01" min="0.01" max="1" name="target_annual_vol" placeholder="Off (100% invested)" value="{{ form_values.target_annual_vol }}">
           </label>
         </div>
       </div>
@@ -418,19 +471,40 @@
 
   function updateStrategySubwindow(strat) {
     allSubwindows.forEach(sw => {
-      if (sw.id === `subwindow-${strat}`) {
-        sw.style.display = 'block';
-        sw.classList.add('active-subwindow');
-      } else {
-        sw.style.display = 'none';
-        sw.classList.remove('active-subwindow');
-      }
+      const isActive = sw.id === `subwindow-${strat}`;
+      sw.style.display = isActive ? 'block' : 'none';
+      sw.classList.toggle('active-subwindow', isActive);
+      sw.querySelectorAll('input, select').forEach(el => {
+        el.disabled = !isActive;
+      });
     });
   }
 
   if (strategySelect) {
+    updateStrategySubwindow(strategySelect.value);
     strategySelect.addEventListener('change', (e) => {
       updateStrategySubwindow(e.target.value);
+    });
+  }
+
+  const portfolioSelect = document.getElementById('portfolioSelect');
+  const allPortfolioSubwindows = document.querySelectorAll('.portfolio-fields');
+
+  function updatePortfolioSubwindow(port) {
+    allPortfolioSubwindows.forEach(sw => {
+      const isActive = sw.id === `portfolioSubwindow-${port}`;
+      sw.style.display = isActive ? 'block' : 'none';
+      sw.classList.toggle('active-subwindow', isActive);
+      sw.querySelectorAll('input, select').forEach(el => {
+        el.disabled = !isActive;
+      });
+    });
+  }
+
+  if (portfolioSelect) {
+    updatePortfolioSubwindow(portfolioSelect.value);
+    portfolioSelect.addEventListener('change', (e) => {
+      updatePortfolioSubwindow(e.target.value);
     });
   }
 
@@ -608,8 +682,11 @@
     document.getElementById('chartAxisMid').textContent = fmtInr(mid);
     document.getElementById('chartAxisLow').textContent = fmtInr(low);
 
+    const portLabel = snap.portfolio_method === 'signal_tilted' && snap.portfolio_temperature != null
+      ? `${snap.portfolio_method}, T=${Number(snap.portfolio_temperature).toFixed(2)}`
+      : (snap.portfolio_method || 'inverse_vol');
     document.getElementById('legendStrategyLabel').textContent =
-      `${snap.strategy_name} (${snap.portfolio_method || 'inverse_vol'})`;
+      `${snap.strategy_name} (${portLabel})`;
     if (diag && diag.primary_benchmark) {
       document.getElementById('legendPrimaryLabel').textContent = diag.primary_benchmark.label;
       document.getElementById('equityChartSubtitle').textContent =
@@ -1201,14 +1278,23 @@
     renderEquityOverlay(snap);
     renderDrawdownChart(snap);
 
-    // 5. Holdings panel
+    // 5. Holdings panel (full active allocation + cash & 100% total reconciliation)
     const holdingsList = document.getElementById('holdingsList');
     document.getElementById('holdingsCountVal').textContent = `${snap.holdings.length} names`;
+
+    const signalHeader = snap.signal_label || 'Signal';
+    const signalFmt = snap.signal_format || 'percent';
+
+    function fmtSignalVal(val) {
+      if (val == null || !Number.isFinite(Number(val))) return '--';
+      if (signalFmt === 'decimal') return Number(val).toFixed(2);
+      return fmtSignedPct(val, 2);
+    }
 
     const holdingNodes = [];
     const headerRow = document.createElement('div');
     headerRow.className = 'allocation-header';
-    ['Symbol', 'Signal', 'Weight'].forEach(text => {
+    ['Symbol', signalHeader, 'Weight'].forEach(text => {
       const col = document.createElement('span');
       col.textContent = text;
       headerRow.appendChild(col);
@@ -1225,7 +1311,7 @@
       symEl.textContent = String(item.symbol);
       const fcEl = document.createElement('span');
       fcEl.className = 'holding-forecast';
-      fcEl.textContent = item.forecast == null ? '--' : `${(Number(item.forecast) * 100).toFixed(2)}%`;
+      fcEl.textContent = fmtSignalVal(item.forecast);
       const wtEl = document.createElement('span');
       wtEl.textContent = `${Number(item.percent).toFixed(2)}%`;
 
@@ -1244,6 +1330,62 @@
       row.appendChild(track);
       holdingNodes.push(row);
     });
+
+    const investedPct = snap.total_invested_weight != null
+      ? Number(snap.total_invested_weight) * 100
+      : snap.holdings.reduce((acc, h) => acc + (Number(h.percent) || 0), 0);
+    const cashPct = snap.cash_weight != null
+      ? Math.max(0, Number(snap.cash_weight) * 100)
+      : Math.max(0, 100 - investedPct);
+
+    const showCash = cashPct > 0.05;
+
+    if (showCash) {
+      const cashRow = document.createElement('div');
+      cashRow.className = 'holding-row holding-cash-row';
+      const meta = document.createElement('div');
+      meta.className = 'holding-meta';
+
+      const symEl = document.createElement('strong');
+      symEl.textContent = 'CASH (T-Bill / Reserve)';
+      const fcEl = document.createElement('span');
+      fcEl.className = 'holding-forecast';
+      fcEl.textContent = 'Rf yield';
+      const wtEl = document.createElement('span');
+      wtEl.textContent = `${cashPct.toFixed(2)}%`;
+
+      meta.appendChild(symEl);
+      meta.appendChild(fcEl);
+      meta.appendChild(wtEl);
+      cashRow.appendChild(meta);
+
+      const track = document.createElement('div');
+      track.className = 'bar-track';
+      const fill = document.createElement('div');
+      fill.className = 'bar-fill bar-fill-cash';
+      fill.style.width = `${Math.max(0, Math.min(100, cashPct))}%`;
+      track.appendChild(fill);
+      cashRow.appendChild(track);
+      holdingNodes.push(cashRow);
+    }
+
+    const totalRow = document.createElement('div');
+    totalRow.className = 'holding-total-row';
+    const totalLbl = document.createElement('strong');
+    totalLbl.textContent = showCash ? 'Total (Equity + Cash)' : 'Total Invested';
+    const totalNote = document.createElement('span');
+    totalNote.className = 'holding-forecast';
+    totalNote.textContent = showCash
+      ? `${investedPct.toFixed(1)}% equity`
+      : (investedPct >= 99.995 ? '100% equity' : `${investedPct.toFixed(2)}% equity`);
+    const totalVal = document.createElement('strong');
+    const reconciledTotal = showCash ? (investedPct + cashPct) : investedPct;
+    totalVal.textContent = `${reconciledTotal.toFixed(2)}%`;
+    totalRow.appendChild(totalLbl);
+    totalRow.appendChild(totalNote);
+    totalRow.appendChild(totalVal);
+    holdingNodes.push(totalRow);
+
     holdingsList.replaceChildren(...holdingNodes);
 
     // 6. Populate Signal Lab & Attribution tabs
@@ -1363,14 +1505,15 @@
     resetUI('Submitting backtest job...');
     switchTab('overview');
 
-    const formData = new FormData(form);
     const payload = {};
-    formData.forEach((val, key) => {
-      const fieldSection = form.querySelector(`[name="${key}"]`)?.closest('.strat-fields');
+    form.querySelectorAll('input[name], select[name]').forEach((el) => {
+      if (el.disabled) return;
+      const fieldSection = el.closest('.strat-fields, .portfolio-fields');
       if (fieldSection && fieldSection.style.display === 'none') {
         return;
       }
-      if (val !== '') payload[key] = val;
+      const val = el.value;
+      if (val !== '') payload[el.name] = val;
     });
 
     try {

@@ -69,12 +69,16 @@ class SignalAnalyzer:
         universe: UniverseProvider,
         eval_dates: pd.DatetimeIndex,
         sample_every: int = 21,
+        min_history_override: int | None = None,
     ) -> pd.DataFrame:
         """Sample point-in-time cross-sectional alpha scores strictly on active constituents."""
         if prices.empty or len(eval_dates) == 0:
             return pd.DataFrame()
 
-        min_history = alpha.min_history_days
+        min_history = max(
+            alpha.min_history_days,
+            int(min_history_override) if min_history_override is not None else 0,
+        )
         price_index = prices.index
         rows: dict[pd.Timestamp, dict[str, float]] = {}
         last_sample_idx: int | None = None
@@ -305,6 +309,19 @@ class SignalAnalyzer:
         panels: dict[str, pd.DataFrame] = {}
         diagnostics: dict[str, SignalDiagnostics] = {}
 
+        # Align rebalance sampling grid across alphas when possible so pairwise
+        # cross-sectional rank correlations evaluate on identical dates.
+        common_min_history: int | None = None
+        if alphas and not prices.empty and len(eval_dates) > 0:
+            max_req = max(a.min_history_days for a in alphas.values())
+            price_index = prices.index
+            has_common = any(
+                dt in price_index and int(price_index.get_loc(dt)) >= max_req
+                for dt in eval_dates
+            )
+            if has_common:
+                common_min_history = max_req
+
         for name, alpha in alphas.items():
             panel = self.build_signal_panel(
                 alpha=alpha,
@@ -313,6 +330,7 @@ class SignalAnalyzer:
                 universe=universe,
                 eval_dates=eval_dates,
                 sample_every=sample_every,
+                min_history_override=common_min_history,
             )
             panels[name] = panel
             diagnostics[name] = self.analyze_panel(
