@@ -4,6 +4,7 @@ defaults:
   - data: yahoo
   - strategy: momentum_12_1
   - portfolio: inverse_vol
+  - benchmark: niftybees
   - execution: india_equities
   - backtest: monthly
   - metrics: standard
