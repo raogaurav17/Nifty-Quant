@@ -1,21 +1,21 @@
 {% extends "base.html" %}
 
-{% block title %}Nifty-Quant Dashboard{% endblock %}
+{% block title %}Nifty-Quant Research Workbench{% endblock %}
 
 {% block content %}
 <section class="hero-grid">
   <form class="panel hero-panel control-form" method="get" action="/" id="backtestForm" data-async-submit="true">
     <input type="hidden" name="run" value="1">
 
-    <!-- Strategy selection -->
+    <!-- Column 1: Alpha Signal & Portfolio Model Selection -->
     <div class="simulator-left-col">
       <div class="hero-copy">
-        <p class="eyebrow">Strategy</p>
+        <p class="eyebrow">Alpha &amp; Portfolio Lab</p>
         <h2>Choose a model</h2>
       </div>
 
       <div class="field-section strategy-select-container">
-        <p class="field-section-label">Select Strategy Model</p>
+        <p class="field-section-label">Alpha Signal Model</p>
         <select name="strategy" id="strategySelect" class="strategy-dropdown-select">
           {% for strat in strategies %}
           <option value="{{ strat }}" {% if form_values.strategy == strat %}selected{% endif %}>
@@ -33,14 +33,43 @@
         </select>
       </div>
 
+      <div class="field-section">
+        <p class="field-section-label">Portfolio Constructor &amp; Benchmark</p>
+        <div class="field-grid">
+          <label>
+            <span>Portfolio constructor</span>
+            <select name="portfolio" id="portfolioSelect" class="select-input">
+              {% for port in portfolios %}
+              <option value="{{ port }}" {% if form_values.portfolio == port %}selected{% endif %}>
+                {% if port == 'equal_weight' %}Equal Weight
+                {% elif port == 'inverse_vol' %}Inverse Volatility
+                {% elif port == 'signal_tilted' %}Signal-Tilted Z-Score
+                {% elif port == 'min_variance' %}Min Variance (SLSQP)
+                {% elif port == 'risk_parity' %}Risk Parity (ERC)
+                {% else %}{{ port | replace("_", " ") | title }}{% endif %}
+              </option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            <span>Primary benchmark</span>
+            <select name="benchmark" id="benchmarkSelect" class="select-input">
+              {% for bm_key, bm_label in benchmarks %}
+              <option value="{{ bm_key }}" {% if form_values.benchmark == bm_key %}selected{% endif %}>{{ bm_label }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        </div>
+      </div>
+
       <div class="model-config-block">
         <div class="hyperparams-header">
-          <p class="eyebrow">Model configuration</p>
-          <h3>Hyperparameters</h3>
+          <p class="eyebrow">Signal configuration</p>
+          <h3>Alpha Hyperparameters</h3>
         </div>
 
         <div class="strategy-subwindow strat-fields {% if form_values.strategy == 'low_vol' %}active-subwindow{% endif %}" id="subwindow-low_vol" {% if form_values.strategy != 'low_vol' %}style="display:none"{% endif %}>
-          <p class="field-section-label">Signal hyperparameters</p>
+          <p class="field-section-label">Low Volatility parameters</p>
           <div class="field-grid">
             <label>
               <span>Lookback window (days)</span>
@@ -50,7 +79,7 @@
         </div>
 
         <div class="strategy-subwindow strat-fields {% if form_values.strategy == 'momentum_12_1' %}active-subwindow{% endif %}" id="subwindow-momentum_12_1" {% if form_values.strategy != 'momentum_12_1' %}style="display:none"{% endif %}>
-          <p class="field-section-label">Signal hyperparameters</p>
+          <p class="field-section-label">Momentum 12-1 parameters</p>
           <div class="field-grid">
             <label>
               <span>Lookback days</span>
@@ -64,7 +93,7 @@
         </div>
 
         <div class="strategy-subwindow strat-fields {% if form_values.strategy == 'arima' %}active-subwindow{% endif %}" id="subwindow-arima" {% if form_values.strategy != 'arima' %}style="display:none"{% endif %}>
-          <p class="field-section-label">Signal hyperparameters</p>
+          <p class="field-section-label">AR / ARIMA parameters</p>
           <div class="field-grid">
             <label>
               <span>AR order (p)</span>
@@ -81,12 +110,10 @@
           </div>
         </div>
       </div>
-
     </div>
 
-    <!-- Backtest and risk configuration -->
+    <!-- Column 2: Backtest Setup & Portfolio Risk/Turnover Controls -->
     <div class="simulator-middle-col">
-      <!-- Backtest Hyperparameters -->
       <div class="field-section">
         <p class="field-section-label">Backtest Setup</p>
         <div class="field-grid">
@@ -101,10 +128,6 @@
           <label>
             <span>Initial capital (₹)</span>
             <input type="number" step="1000" name="initial_capital" value="{{ form_values.initial_capital }}">
-          </label>
-          <label>
-            <span>Top K stocks</span>
-            <input type="number" step="1" min="1" max="50" name="top_k" value="{{ form_values.top_k }}">
           </label>
           <label>
             <span>Rebalance (trading days)</span>
@@ -124,10 +147,33 @@
         </div>
       </div>
 
-      <!-- Portfolio Sizing & Risk Controls Hyperparameters -->
       <div class="field-section">
-        <p class="field-section-label">Portfolio Sizing & Risk Controls</p>
+        <p class="field-section-label">Portfolio Sizing, Risk &amp; Turnover Controls</p>
         <div class="field-grid">
+          <label>
+            <span>Top K stocks</span>
+            <input type="number" step="1" min="1" max="50" name="top_k" value="{{ form_values.top_k }}">
+          </label>
+          <label>
+            <span>Hysteresis Buffer K</span>
+            <input type="number" step="1" min="1" max="50" name="buffer_k" placeholder="Off" value="{{ form_values.buffer_k }}">
+          </label>
+          <label>
+            <span>Min trade deadband</span>
+            <input type="number" step="0.005" min="0" max="0.25" name="min_trade_delta" value="{{ form_values.min_trade_delta }}">
+          </label>
+          <label>
+            <span>Covariance estimator</span>
+            <select name="cov_estimator" class="select-input">
+              {% for cov_opt in cov_estimators %}
+              <option value="{{ cov_opt }}" {% if form_values.cov_estimator == cov_opt %}selected{% endif %}>
+                {% if cov_opt == 'ledoit_wolf' %}Ledoit-Wolf Shrinkage
+                {% elif cov_opt == 'ewma' %}EWMA
+                {% else %}Sample{% endif %}
+              </option>
+              {% endfor %}
+            </select>
+          </label>
           <label>
             <span>Vol lookback</span>
             <input type="number" step="1" min="10" name="vol_lookback_days" value="{{ form_values.vol_lookback_days }}">
@@ -146,31 +192,31 @@
           </label>
         </div>
       </div>
-
     </div>
   </form>
 
   <aside class="panel status-panel">
     <div class="execution-heading">
       <p class="eyebrow">Execution</p>
-      <h3>Run and monitor</h3>
-      <p>Launch the configured simulation and follow live progress here.</p>
+      <h3>Run and inspect</h3>
+      <p>Run a decoupled Alpha + Portfolio simulation with dual benchmarks, IC decay, quintiles, and full attribution.</p>
     </div>
     <div class="data-download-notice" role="note">
-      <h4>First backtest may take longer</h4>
-      <p>Historical market data must be downloaded first. Later backtests will use the local cache and should start faster.</p>
+      <h4>Cached OHLCV &amp; Research Integrity</h4>
+      <p>Warmup bars are excluded from evaluation; weights drift realistically between rebalances with corporate-action stitch checks.</p>
     </div>
     <button class="primary-btn" type="submit" form="backtestForm" id="runBacktestBtn">Run backtest</button>
+    <button class="secondary-btn" type="button" id="compareSignalsTopBtn">Compare All Signals</button>
 
     <div class="status-card error-card" id="errorCard" style="display: none;">
       <p class="eyebrow">Notice / Error</p>
       <p id="errorMessageText"></p>
     </div>
-
   </aside>
 </section>
 
-<section class="grid-2 output-section" id="resultsSection" style="display: none;">
+<!-- 3-Tab Research Output Workbench -->
+<section class="output-section workbench-section" id="resultsSection" style="display: none;">
   <div class="output-overlay" id="outputOverlay" aria-live="polite">
     <div class="status-card progress-card" id="progressCard">
       <p class="eyebrow">Execution Progress</p>
@@ -185,66 +231,179 @@
       <p class="connection-status"><span class="connection-dot"></span> Live updates via WebSocket</p>
     </div>
   </div>
-  <article class="panel chart-panel">
-    <div class="panel-heading">
-      <div>
-        <p class="eyebrow">Equity curve</p>
-        <h3>Portfolio value over time</h3>
-      </div>
-      <div class="value-pill" id="equityEndVal">₹0.00</div>
-    </div>
-    <div class="chart-frame">
-      <div class="chart-y-axis" aria-hidden="true">
-        <span id="chartAxisHigh">₹0</span>
-        <span id="chartAxisMid">₹0</span>
-        <span id="chartAxisLow">₹0</span>
-      </div>
-      <svg id="equityChart" viewBox="0 0 1200 360" preserveAspectRatio="none" aria-label="Equity curve">
-        <defs>
-          <linearGradient id="lineGradient" x1="0%" x2="100%" y1="0%" y2="0%">
-            <stop offset="0%" stop-color="#ffffff" />
-            <stop offset="100%" stop-color="#c0c0c0" />
-          </linearGradient>
-          <linearGradient id="areaGradient" x1="0%" x2="0%" y1="0%" y2="100%">
-            <stop offset="0%" stop-color="rgba(232,232,232,0.15)" />
-            <stop offset="100%" stop-color="rgba(232,232,232,0.01)" />
-          </linearGradient>
-          <pattern id="gridPattern" x="120" y="60" width="120" height="60" patternUnits="userSpaceOnUse">
-            <path d="M 120 0 L 0 0 0 60" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
-          </pattern>
-        </defs>
-        <rect x="28" y="28" width="1144" height="304" fill="url(#gridPattern)" />
-        <path d="M 28,332 L 1172,332 L 1172,28 L 28,28 Z" fill="rgba(255,255,255,0.02)" />
-        <path id="svgAreaPath" d="" fill="url(#areaGradient)" />
-        <path id="svgLinePath" d="" fill="none" stroke="url(#lineGradient)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
-        <line id="chartHoverLine" x1="28" y1="28" x2="28" y2="332" stroke="#72d6ac" stroke-width="2" stroke-dasharray="5 5" opacity="0" />
-        <circle id="chartHoverDot" cx="28" cy="28" r="6" fill="#dff5eb" stroke="#10221c" stroke-width="3" opacity="0" />
-        <line x1="28" y1="332" x2="1172" y2="332" stroke="rgba(255,255,255,0.15)" stroke-width="1.5" />
-        <line x1="28" y1="28" x2="28" y2="332" stroke="rgba(255,255,255,0.15)" stroke-width="1.5" />
-      </svg>
-      <div class="chart-footer">
-        <span class="legend-dot"></span>
-        <span id="chartRangeVal">-- → --</span>
-      </div>
-      <div class="chart-tooltip" id="chartTooltip" role="status" aria-live="polite"></div>
-    </div>
-    <div class="metrics-results-panel" id="resultsContainer"></div>
-  </article>
 
-  <article class="panel holdings-panel">
-    <div class="panel-heading">
-      <div>
-        <p class="eyebrow">Current allocation</p>
-        <h3>Largest active weights</h3>
-      </div>
-      <div class="value-pill" id="holdingsCountVal">0 names</div>
+  <!-- Tab Navigation -->
+  <div class="workbench-tabs" role="tablist" aria-label="Research analysis views">
+    <button type="button" class="workbench-tab active" role="tab" aria-selected="true" data-tab="overview" id="tabBtn-overview">Overview &amp; Benchmarks</button>
+    <button type="button" class="workbench-tab" role="tab" aria-selected="false" data-tab="signals" id="tabBtn-signals">Signal Lab (IC &amp; Quintiles)</button>
+    <button type="button" class="workbench-tab" role="tab" aria-selected="false" data-tab="attribution" id="tabBtn-attribution">Attribution &amp; Stability</button>
+  </div>
+
+  <!-- TAB 1: OVERVIEW -->
+  <div class="tab-pane active" id="tabPane-overview" role="tabpanel">
+    <div class="grid-2">
+      <article class="panel chart-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow" id="equityChartSubtitle">Equity curve vs. benchmark</p>
+            <h3>Portfolio value over time</h3>
+          </div>
+          <div class="value-pill" id="equityEndVal">₹0.00</div>
+        </div>
+
+        <div class="chart-legend-bar">
+          <span class="legend-item"><span class="legend-swatch swatch-strategy"></span><span id="legendStrategyLabel">Strategy</span></span>
+          <span class="legend-item"><span class="legend-swatch swatch-primary"></span><span id="legendPrimaryLabel">Primary Benchmark</span></span>
+          <label class="legend-toggle">
+            <input type="checkbox" id="toggleEqualWeight" checked>
+            <span class="legend-swatch swatch-ew"></span>
+            <span>Equal-Weight NIFTY 50</span>
+          </label>
+        </div>
+
+        <div class="chart-frame">
+          <div class="chart-y-axis" aria-hidden="true">
+            <span id="chartAxisHigh">₹0</span>
+            <span id="chartAxisMid">₹0</span>
+            <span id="chartAxisLow">₹0</span>
+          </div>
+          <svg id="equityChart" viewBox="0 0 1200 360" preserveAspectRatio="none" aria-label="Equity curve">
+            <defs>
+              <linearGradient id="lineGradient" x1="0%" x2="100%" y1="0%" y2="0%">
+                <stop offset="0%" stop-color="#ffffff" />
+                <stop offset="100%" stop-color="#72d6ac" />
+              </linearGradient>
+              <linearGradient id="areaGradient" x1="0%" x2="0%" y1="0%" y2="100%">
+                <stop offset="0%" stop-color="rgba(114,214,172,0.16)" />
+                <stop offset="100%" stop-color="rgba(114,214,172,0.01)" />
+              </linearGradient>
+              <pattern id="gridPattern" x="120" y="60" width="120" height="60" patternUnits="userSpaceOnUse">
+                <path d="M 120 0 L 0 0 0 60" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="1"/>
+              </pattern>
+            </defs>
+            <rect x="28" y="28" width="1144" height="304" fill="url(#gridPattern)" />
+            <path id="svgAreaPath" d="" fill="url(#areaGradient)" />
+            <path id="svgEwBenchPath" d="" fill="none" stroke="#6ec1e4" stroke-width="2.2" stroke-dasharray="4 5" opacity="0.85" />
+            <path id="svgPrimaryBenchPath" d="" fill="none" stroke="#ffcb6b" stroke-width="2.6" stroke-dasharray="7 4" opacity="0.92" />
+            <path id="svgLinePath" d="" fill="none" stroke="url(#lineGradient)" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+            <line id="chartHoverLine" x1="28" y1="28" x2="28" y2="332" stroke="#72d6ac" stroke-width="2" stroke-dasharray="5 5" opacity="0" />
+            <circle id="chartHoverDot" cx="28" cy="28" r="5.5" fill="#dff5eb" stroke="#10221c" stroke-width="2.5" opacity="0" />
+            <line x1="28" y1="332" x2="1172" y2="332" stroke="rgba(255,255,255,0.15)" stroke-width="1.5" />
+            <line x1="28" y1="28" x2="28" y2="332" stroke="rgba(255,255,255,0.15)" stroke-width="1.5" />
+          </svg>
+          <div class="chart-footer">
+            <span class="legend-dot"></span>
+            <span id="chartRangeVal">-- → --</span>
+          </div>
+          <div class="chart-tooltip" id="chartTooltip" role="status" aria-live="polite"></div>
+        </div>
+
+        <!-- Underwater Drawdown Chart -->
+        <div class="subchart-block">
+          <div class="subchart-header">
+            <p class="eyebrow">Underwater drawdown</p>
+            <span class="subchart-meta" id="drawdownPeakMeta">Max drawdown: 0.00%</span>
+          </div>
+          <div class="chart-frame subchart-frame">
+            <svg id="drawdownChart" viewBox="0 0 1200 150" preserveAspectRatio="none" aria-label="Underwater drawdown chart"></svg>
+            <div class="chart-tooltip" id="drawdownTooltip" role="status"></div>
+          </div>
+        </div>
+
+        <div class="metrics-results-panel" id="resultsContainer"></div>
+      </article>
+
+      <article class="panel holdings-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">Current allocation</p>
+            <h3>Largest active weights</h3>
+          </div>
+          <div class="value-pill" id="holdingsCountVal">0 names</div>
+        </div>
+        <div class="holdings-list" id="holdingsList"></div>
+      </article>
     </div>
-    <div class="holdings-list" id="holdingsList"></div>
-  </article>
+  </div>
+
+  <!-- TAB 2: SIGNAL LAB -->
+  <div class="tab-pane" id="tabPane-signals" role="tabpanel" style="display: none;">
+    <article class="panel workbench-panel">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">Pre-portfolio alpha diagnostics</p>
+          <h3 id="signalLabHeading">Signal Quality &amp; IC Decay</h3>
+        </div>
+        <button class="secondary-btn inline-action-btn" type="button" id="compareSignalsBtn">Compare All Signals</button>
+      </div>
+
+      <div id="signalKpiContainer"></div>
+
+      <div class="chart-grid-2">
+        <div class="status-card">
+          <p class="eyebrow">IC Decay across forward horizons (Spearman Rank IC)</p>
+          <svg id="icDecayChart" class="analytics-svg" viewBox="0 0 560 240" aria-label="IC Decay bar chart"></svg>
+        </div>
+        <div class="status-card">
+          <p class="eyebrow">Quintile Annualized Forward Returns (Q1 Low → Q5 High)</p>
+          <svg id="quintileChart" class="analytics-svg" viewBox="0 0 560 240" aria-label="Quintile spread bar chart"></svg>
+        </div>
+      </div>
+
+      <div class="status-card" id="signalCompareCard" style="margin-top: 18px;">
+        <div class="subchart-header">
+          <p class="eyebrow">Cross-signal comparison &amp; rank correlation matrix</p>
+          <span class="subchart-meta" id="signalCompareStatus">Click "Compare All Signals" to evaluate all alphas side-by-side</span>
+        </div>
+        <div id="signalCompareContainer"></div>
+      </div>
+    </article>
+  </div>
+
+  <!-- TAB 3: ATTRIBUTION & STABILITY -->
+  <div class="tab-pane" id="tabPane-attribution" role="tabpanel" style="display: none;">
+    <article class="panel workbench-panel">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">Performance attribution &amp; regime diagnostics</p>
+          <h3>Gross-to-Net Drag, Rolling Stability &amp; Calendar Returns</h3>
+        </div>
+      </div>
+
+      <div id="attributionSummaryContainer"></div>
+
+      <div class="status-card" style="margin-top: 16px;">
+        <div class="subchart-header">
+          <p class="eyebrow" id="rollingChartTitle">Rolling 6M (126d) Stability</p>
+          <div class="rolling-toggle-group" id="rollingMetricToggles">
+            <button type="button" class="strat-tab active" data-rolling="sharpe">Sharpe</button>
+            <button type="button" class="strat-tab" data-rolling="beta">Beta</button>
+            <button type="button" class="strat-tab" data-rolling="vol">Volatility</button>
+          </div>
+        </div>
+        <div class="chart-frame subchart-frame">
+          <svg id="rollingChart" class="analytics-svg" viewBox="0 0 1140 220" preserveAspectRatio="none" aria-label="Rolling stability chart"></svg>
+          <div class="chart-tooltip" id="rollingTooltip" role="status"></div>
+        </div>
+      </div>
+
+      <div class="status-card" style="margin-top: 16px;">
+        <p class="eyebrow">Monthly &amp; Annual Returns Heatmap</p>
+        <div class="table-scroll" id="monthlyHeatmapContainer"></div>
+      </div>
+
+      <div class="status-card" style="margin-top: 16px;">
+        <p class="eyebrow">Top-5 Drawdown Episodes</p>
+        <div class="table-scroll" id="topDrawdownsContainer"></div>
+      </div>
+    </article>
+  </div>
 </section>
 
 <script>
 (() => {
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
   const strategySelect = document.getElementById('strategySelect');
   const allSubwindows = document.querySelectorAll('.strat-fields');
 
@@ -258,11 +417,6 @@
         sw.classList.remove('active-subwindow');
       }
     });
-
-    const allDescs = document.querySelectorAll('.strat-desc-block');
-    allDescs.forEach(desc => {
-      desc.style.display = desc.id === `desc-${strat}` ? 'block' : 'none';
-    });
   }
 
   if (strategySelect) {
@@ -271,8 +425,31 @@
     });
   }
 
+  // Tab switcher
+  const tabButtons = document.querySelectorAll('.workbench-tab');
+  const tabPanes = document.querySelectorAll('.tab-pane');
+
+  function switchTab(tabName) {
+    tabButtons.forEach(btn => {
+      const isActive = btn.dataset.tab === tabName;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    });
+    tabPanes.forEach(pane => {
+      const isActive = pane.id === `tabPane-${tabName}`;
+      pane.classList.toggle('active', isActive);
+      pane.style.display = isActive ? 'block' : 'none';
+    });
+  }
+
+  tabButtons.forEach(btn => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
   const form = document.getElementById('backtestForm');
-  const submitBtn = document.querySelector('button[type="submit"][form="backtestForm"]');
+  const submitBtn = document.getElementById('runBacktestBtn');
+  const compareTopBtn = document.getElementById('compareSignalsTopBtn');
+  const compareInlineBtn = document.getElementById('compareSignalsBtn');
 
   const progressCard = document.getElementById('progressCard');
   const progressBarFill = document.getElementById('progressBarFill');
@@ -290,47 +467,41 @@
   const chartTooltip = document.getElementById('chartTooltip');
   const chartHoverLine = document.getElementById('chartHoverLine');
   const chartHoverDot = document.getElementById('chartHoverDot');
-  let chartPoints = [];
+  const toggleEqualWeight = document.getElementById('toggleEqualWeight');
 
-  function resetUI() {
-    errorCard.style.display = 'none';
-    progressCard.style.display = 'block';
-    outputOverlay.classList.add('active');
-    resultsSection.classList.add('output-running');
-    progressBarFill.style.width = '0%';
-    progressPercentText.innerText = '0%';
-    progressStepText.innerText = 'Submitting backtest job...';
-    jobStatusBadge.innerText = 'QUEUED';
-    submitBtn.disabled = true;
-    submitBtn.innerText = 'Running...';
-    resultsSection.style.display = 'grid';
-    resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  let currentSnapshot = null;
+  let activeRollingMetric = 'sharpe';
+
+  function svgEl(tag, attrs = {}, text = null) {
+    const el = document.createElementNS(SVG_NS, tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, String(v)));
+    if (text !== null) el.textContent = String(text);
+    return el;
   }
 
-  function updateProgress(pct, statusMsg, status) {
-    const roundedPct = Math.round(pct * 100);
-    progressBarFill.style.width = `${roundedPct}%`;
-    progressPercentText.innerText = `${roundedPct}%`;
-    if (statusMsg) progressStepText.innerText = statusMsg;
-    if (status) jobStatusBadge.innerText = status;
+  function fmtPct(v, digits = 2) {
+    if (v == null || !Number.isFinite(Number(v))) return '--';
+    return `${(Number(v) * 100).toFixed(digits)}%`;
   }
 
-  function showError(msg) {
-    outputOverlay.classList.remove('active');
-    resultsSection.classList.remove('output-running');
-    errorCard.style.display = 'block';
-    errorMessageText.innerText = msg;
-    finishJob();
+  function fmtSignedPct(v, digits = 2) {
+    if (v == null || !Number.isFinite(Number(v))) return '--';
+    const pct = Number(v) * 100;
+    return `${pct >= 0 ? '+' : ''}${pct.toFixed(digits)}%`;
   }
 
-  function finishJob() {
-    submitBtn.disabled = false;
-    submitBtn.innerText = 'Run backtest';
+  function fmtDec(v, digits = 2) {
+    if (v == null || !Number.isFinite(Number(v))) return '--';
+    return Number(v).toFixed(digits);
   }
 
-  function createMetricChip(labelText, valueText) {
+  function fmtInr(v) {
+    return `₹${Number(v).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+  }
+
+  function createMetricChip(labelText, valueText, toneClass = '') {
     const chip = document.createElement('div');
-    chip.className = 'metric-chip';
+    chip.className = `metric-chip ${toneClass}`.trim();
     const label = document.createElement('span');
     label.textContent = labelText;
     const strong = document.createElement('strong');
@@ -340,14 +511,570 @@
     return chip;
   }
 
+  function resetUI(statusLabel) {
+    errorCard.style.display = 'none';
+    progressCard.style.display = 'block';
+    outputOverlay.classList.add('active');
+    resultsSection.classList.add('output-running');
+    progressBarFill.style.width = '0%';
+    progressPercentText.textContent = '0%';
+    progressStepText.textContent = statusLabel || 'Submitting job...';
+    jobStatusBadge.textContent = 'QUEUED';
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Running...';
+    resultsSection.style.display = 'block';
+    resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function updateProgress(pct, statusMsg, status) {
+    const roundedPct = Math.round((Number(pct) || 0) * 100);
+    progressBarFill.style.width = `${roundedPct}%`;
+    progressPercentText.textContent = `${roundedPct}%`;
+    if (statusMsg) progressStepText.textContent = statusMsg;
+    if (status) jobStatusBadge.textContent = status;
+  }
+
+  function showError(msg) {
+    outputOverlay.classList.remove('active');
+    resultsSection.classList.remove('output-running');
+    errorCard.style.display = 'block';
+    errorMessageText.textContent = msg;
+    finishJob();
+  }
+
+  function finishJob() {
+    submitBtn.disabled = false;
+    submitBtn.textContent = 'Run backtest';
+    compareTopBtn.disabled = false;
+    compareInlineBtn.disabled = false;
+  }
+
+  function buildPolylinePath(points, low, span, x0 = 28, width = 1144, yBottom = 332, height = 304) {
+    if (!points || points.length === 0) return '';
+    const stepX = width / Math.max(points.length - 1, 1);
+    return points.map((pt, i) => {
+      const x = x0 + stepX * i;
+      const y = yBottom - ((Number(pt.value) - low) / span) * height;
+      return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(' ');
+  }
+
+  function renderEquityOverlay(snap) {
+    const stratPts = snap.chart_points || [];
+    const diag = snap.diagnostics;
+    const primaryPts = diag && diag.primary_benchmark ? diag.primary_benchmark.points || [] : [];
+    const ewPts = diag && diag.equal_weight_benchmark ? diag.equal_weight_benchmark.points || [] : [];
+    const showEw = toggleEqualWeight && toggleEqualWeight.checked && ewPts.length > 0;
+
+    const allVals = [
+      ...stratPts.map(p => Number(p.value)),
+      ...primaryPts.map(p => Number(p.value)),
+      ...(showEw ? ewPts.map(p => Number(p.value)) : []),
+    ].filter(Number.isFinite);
+
+    if (!allVals.length) return;
+    const low = Math.min(...allVals);
+    const high = Math.max(...allVals);
+    const span = Math.max(high - low, 1e-9);
+
+    const stratPath = buildPolylinePath(stratPts, low, span);
+    const primaryPath = buildPolylinePath(primaryPts, low, span);
+    const ewPath = showEw ? buildPolylinePath(ewPts, low, span) : '';
+
+    document.getElementById('svgLinePath').setAttribute('d', stratPath);
+    document.getElementById('svgAreaPath').setAttribute('d', stratPath ? `${stratPath} L 1172,332 L 28,332 Z` : '');
+    document.getElementById('svgPrimaryBenchPath').setAttribute('d', primaryPath);
+    document.getElementById('svgEwBenchPath').setAttribute('d', ewPath);
+
+    const mid = (high + low) / 2;
+    document.getElementById('chartAxisHigh').textContent = fmtInr(high);
+    document.getElementById('chartAxisMid').textContent = fmtInr(mid);
+    document.getElementById('chartAxisLow').textContent = fmtInr(low);
+
+    document.getElementById('legendStrategyLabel').textContent =
+      `${snap.strategy_name} (${snap.portfolio_method || 'inverse_vol'})`;
+    if (diag && diag.primary_benchmark) {
+      document.getElementById('legendPrimaryLabel').textContent = diag.primary_benchmark.label;
+      document.getElementById('equityChartSubtitle').textContent =
+        `Equity curve vs. ${diag.primary_benchmark.label}`;
+    }
+
+    equityChart.dataset.yLow = String(low);
+    equityChart.dataset.ySpan = String(span);
+  }
+
+  function renderDrawdownChart(snap) {
+    const svg = document.getElementById('drawdownChart');
+    const tooltip = document.getElementById('drawdownTooltip');
+    svg.replaceChildren();
+
+    const diag = snap.diagnostics;
+    const pts = diag && diag.drawdown_points ? diag.drawdown_points : [];
+    document.getElementById('drawdownPeakMeta').textContent =
+      `Max drawdown: ${fmtPct(snap.metrics.max_drawdown)}`;
+    if (!pts.length) return;
+
+    const minDd = Math.min(...pts.map(p => Number(p.value)), -0.01);
+    const span = Math.max(Math.abs(minDd), 1e-6);
+    const x0 = 28;
+    const width = 1144;
+    const yTop = 14;
+    const height = 118;
+    const stepX = width / Math.max(pts.length - 1, 1);
+
+    // Zero baseline & midpoint guide
+    svg.appendChild(svgEl('line', { x1: x0, y1: yTop, x2: x0 + width, y2: yTop, stroke: 'rgba(255,255,255,0.2)', 'stroke-width': 1 }));
+    svg.appendChild(svgEl('line', { x1: x0, y1: yTop + height / 2, x2: x0 + width, y2: yTop + height / 2, stroke: 'rgba(255,255,255,0.08)', 'stroke-dasharray': '4 4', 'stroke-width': 1 }));
+
+    const dParts = pts.map((pt, i) => {
+      const x = x0 + stepX * i;
+      const depthFrac = Math.min(Math.max(-Number(pt.value) / span, 0), 1);
+      const y = yTop + depthFrac * height;
+      return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    const lineD = dParts.join(' ');
+    const areaD = `${lineD} L ${(x0 + width).toFixed(1)},${yTop} L ${x0},${yTop} Z`;
+
+    svg.appendChild(svgEl('path', { d: areaD, fill: 'rgba(255,143,155,0.20)' }));
+    svg.appendChild(svgEl('path', { d: lineD, fill: 'none', stroke: '#ff8f9b', 'stroke-width': 2.2 }));
+
+    const hoverLine = svgEl('line', { x1: x0, y1: yTop, x2: x0, y2: yTop + height, stroke: '#ff8f9b', 'stroke-dasharray': '4 4', 'stroke-width': 1.5, opacity: 0 });
+    svg.appendChild(hoverLine);
+
+    svg.onmousemove = (evt) => {
+      const rect = svg.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (evt.clientX - rect.left) / rect.width));
+      const idx = Math.round(ratio * (pts.length - 1));
+      const pt = pts[idx];
+      const x = x0 + stepX * idx;
+      hoverLine.setAttribute('x1', x.toFixed(1));
+      hoverLine.setAttribute('x2', x.toFixed(1));
+      hoverLine.setAttribute('opacity', '1');
+      tooltip.textContent = `${pt.date} · Drawdown ${fmtPct(pt.value)}`;
+      tooltip.style.left = `${Math.min(Math.max(evt.clientX - rect.left + 12, 12), rect.width - 180)}px`;
+      tooltip.style.top = '8px';
+      tooltip.classList.add('visible');
+    };
+    svg.onmouseleave = () => {
+      hoverLine.setAttribute('opacity', '0');
+      tooltip.classList.remove('visible');
+    };
+  }
+
+  function renderBarChartSvg(svg, items, opts) {
+    svg.replaceChildren();
+    if (!items || !items.length) {
+      svg.appendChild(svgEl('text', { x: 280, y: 120, fill: '#839296', 'text-anchor': 'middle', 'font-size': 13 }, 'No sufficient observations for this view'));
+      return;
+    }
+
+    const W = 560;
+    const H = 240;
+    const padL = 44;
+    const padR = 16;
+    const padT = 26;
+    const padB = 34;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const vals = items.map(it => Number(it.value));
+    const maxVal = Math.max(...vals, 0.0001);
+    const minVal = Math.min(...vals, -0.0001);
+    const range = Math.max(maxVal - minVal, 1e-6);
+    const zeroY = padT + (maxVal / range) * plotH;
+
+    // Zero baseline
+    svg.appendChild(svgEl('line', { x1: padL, y1: zeroY.toFixed(1), x2: W - padR, y2: zeroY.toFixed(1), stroke: 'rgba(255,255,255,0.28)', 'stroke-width': 1.2 }));
+
+    const slotW = plotW / items.length;
+    const barW = Math.min(54, slotW * 0.58);
+
+    items.forEach((item, idx) => {
+      const val = Number(item.value);
+      const cx = padL + slotW * idx + slotW / 2;
+      const bx = cx - barW / 2;
+      const barH = Math.max(2, (Math.abs(val) / range) * plotH);
+      const by = val >= 0 ? zeroY - barH : zeroY;
+      const fill = val >= 0 ? '#72d6ac' : '#ff8f9b';
+      const stroke = item.highlight ? '#ffffff' : 'none';
+
+      svg.appendChild(svgEl('rect', {
+        x: bx.toFixed(1),
+        y: by.toFixed(1),
+        width: barW.toFixed(1),
+        height: barH.toFixed(1),
+        rx: 5,
+        fill,
+        opacity: item.highlight ? '1' : '0.82',
+        stroke,
+        'stroke-width': item.highlight ? 1.5 : 0,
+      }));
+
+      const labelY = val >= 0 ? by - 6 : by + barH + 13;
+      svg.appendChild(svgEl('text', {
+        x: cx.toFixed(1),
+        y: Math.max(13, Math.min(H - padB + 4, labelY)).toFixed(1),
+        fill: '#e6efef',
+        'text-anchor': 'middle',
+        'font-size': 11,
+        'font-family': 'IBM Plex Mono, monospace',
+      }, opts.formatValue(val)));
+
+      svg.appendChild(svgEl('text', {
+        x: cx.toFixed(1),
+        y: (H - 10).toFixed(1),
+        fill: '#9eafb2',
+        'text-anchor': 'middle',
+        'font-size': 11,
+        'font-family': 'IBM Plex Mono, monospace',
+      }, item.label));
+    });
+  }
+
+  function renderSignalLab(snap) {
+    const kpiContainer = document.getElementById('signalKpiContainer');
+    const icSvg = document.getElementById('icDecayChart');
+    const qSvg = document.getElementById('quintileChart');
+    const heading = document.getElementById('signalLabHeading');
+
+    const sd = snap.signal_diagnostics;
+    if (!sd || sd.n_rebalances === 0) {
+      heading.textContent = 'Signal Quality & IC Decay (insufficient rebalance observations)';
+      kpiContainer.replaceChildren();
+      renderBarChartSvg(icSvg, [], { formatValue: v => fmtDec(v, 3) });
+      renderBarChartSvg(qSvg, [], { formatValue: v => fmtSignedPct(v, 1) });
+      return;
+    }
+
+    heading.textContent = `${sd.signal_name} · Signal Quality (${sd.primary_horizon}d horizon, ${sd.n_rebalances} rebalances)`;
+
+    const primaryIc = (sd.ic_by_horizon || []).find(h => h.horizon_days === sd.primary_horizon) || sd.ic_by_horizon[0];
+    const card = document.createElement('div');
+    card.className = 'status-card';
+    card.style.marginBottom = '16px';
+    const rail = document.createElement('div');
+    rail.className = 'metric-rail signal-kpi-rail';
+
+    [
+      [`Rank IC (${sd.primary_horizon}d)`, primaryIc ? `${primaryIc.mean_rank_ic >= 0 ? '+' : ''}${fmtDec(primaryIc.mean_rank_ic, 4)}` : '--'],
+      ['ICIR', primaryIc ? fmtDec(primaryIc.rank_icir, 3) : '--'],
+      ['IC Hit Rate', primaryIc ? fmtPct(primaryIc.hit_rate, 1) : '--'],
+      ['Q5 − Q1 Spread (p.a.)', fmtSignedPct(sd.long_short_spread_annual, 2)],
+      ['Monotonicity', fmtDec(sd.quintile_monotonicity, 2)],
+      ['Rank Autocorr (lag 1)', fmtDec(sd.mean_rank_autocorrelation, 3)],
+    ].forEach(([lbl, val]) => rail.appendChild(createMetricChip(lbl, val)));
+
+    card.appendChild(rail);
+    kpiContainer.replaceChildren(card);
+
+    const icItems = (sd.ic_by_horizon || []).map(h => ({
+      label: `${h.horizon_days}d`,
+      value: h.mean_rank_ic,
+      highlight: h.horizon_days === sd.primary_horizon,
+    }));
+    renderBarChartSvg(icSvg, icItems, {
+      formatValue: v => `${v >= 0 ? '+' : ''}${v.toFixed(3)}`,
+    });
+
+    const qItems = (sd.quintiles || []).map(q => ({
+      label: `Q${q.quantile}`,
+      value: q.annualized_return,
+      highlight: q.quantile === (sd.quintiles.length),
+    }));
+    renderBarChartSvg(qSvg, qItems, {
+      formatValue: v => fmtSignedPct(v, 1),
+    });
+  }
+
+  function renderSignalComparison(cmp) {
+    const container = document.getElementById('signalCompareContainer');
+    const status = document.getElementById('signalCompareStatus');
+    if (!cmp) return;
+
+    status.textContent = 'Cross-signal IC & Spearman rank correlation matrix updated';
+    const wrap = document.createElement('div');
+    wrap.className = 'compare-grid';
+
+    // 1. Summary Table
+    const summaryScroll = document.createElement('div');
+    summaryScroll.className = 'table-scroll';
+    const tbl = document.createElement('table');
+    tbl.className = 'research-table';
+    const thead = document.createElement('thead');
+    const hrow = document.createElement('tr');
+    ['Signal', 'Rank IC', 'ICIR', 'Hit Rate', 'Q5−Q1 (p.a.)', 'Monotonicity', 'Autocorr'].forEach(col => {
+      const th = document.createElement('th');
+      th.textContent = col;
+      hrow.appendChild(th);
+    });
+    thead.appendChild(hrow);
+    tbl.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    Object.entries(cmp.signals || {}).forEach(([name, sd]) => {
+      const tr = document.createElement('tr');
+      const prim = (sd.ic_by_horizon || []).find(h => h.horizon_days === sd.primary_horizon) || sd.ic_by_horizon[0];
+      const cells = [
+        name,
+        prim ? `${prim.mean_rank_ic >= 0 ? '+' : ''}${fmtDec(prim.mean_rank_ic, 4)}` : '--',
+        prim ? fmtDec(prim.rank_icir, 3) : '--',
+        prim ? fmtPct(prim.hit_rate, 1) : '--',
+        fmtSignedPct(sd.long_short_spread_annual, 2),
+        fmtDec(sd.quintile_monotonicity, 2),
+        fmtDec(sd.mean_rank_autocorrelation, 3),
+      ];
+      cells.forEach((val, idx) => {
+        const td = document.createElement('td');
+        td.textContent = val;
+        if (idx === 0) td.className = 'cell-strong';
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    tbl.appendChild(tbody);
+    summaryScroll.appendChild(tbl);
+    wrap.appendChild(summaryScroll);
+
+    // 2. Correlation Matrix
+    const corr = cmp.correlation_matrix;
+    if (corr && corr.labels && corr.labels.length) {
+      const corrScroll = document.createElement('div');
+      corrScroll.className = 'table-scroll';
+      corrScroll.style.marginTop = '14px';
+      const ctbl = document.createElement('table');
+      ctbl.className = 'research-table corr-table';
+      const cthead = document.createElement('thead');
+      const chrow = document.createElement('tr');
+      const corner = document.createElement('th');
+      corner.textContent = 'Spearman Corr';
+      chrow.appendChild(corner);
+      corr.labels.forEach(lbl => {
+        const th = document.createElement('th');
+        th.textContent = lbl;
+        chrow.appendChild(th);
+      });
+      cthead.appendChild(chrow);
+      ctbl.appendChild(cthead);
+
+      const ctbody = document.createElement('tbody');
+      corr.labels.forEach((rowLbl, rIdx) => {
+        const tr = document.createElement('tr');
+        const rth = document.createElement('td');
+        rth.textContent = rowLbl;
+        rth.className = 'cell-strong';
+        tr.appendChild(rth);
+        (corr.values[rIdx] || []).forEach(val => {
+          const td = document.createElement('td');
+          const num = Number(val);
+          td.textContent = fmtDec(num, 3);
+          const alpha = Math.min(0.45, Math.abs(num) * 0.42);
+          td.style.backgroundColor = num >= 0
+            ? `rgba(114, 214, 172, ${alpha.toFixed(2)})`
+            : `rgba(255, 143, 155, ${alpha.toFixed(2)})`;
+          tr.appendChild(td);
+        });
+        ctbody.appendChild(tr);
+      });
+      ctbl.appendChild(ctbody);
+      corrScroll.appendChild(ctbl);
+      wrap.appendChild(corrScroll);
+    }
+
+    container.replaceChildren(wrap);
+  }
+
+  function renderRollingChart(snap, metricKey) {
+    const svg = document.getElementById('rollingChart');
+    const tooltip = document.getElementById('rollingTooltip');
+    svg.replaceChildren();
+
+    const roll = snap.diagnostics && snap.diagnostics.rolling ? snap.diagnostics.rolling : null;
+    if (!roll || !roll.dates || !roll.dates.length) {
+      svg.appendChild(svgEl('text', { x: 570, y: 110, fill: '#839296', 'text-anchor': 'middle', 'font-size': 13 }, 'Window too short for rolling stability series'));
+      return;
+    }
+
+    document.getElementById('rollingChartTitle').textContent =
+      `Rolling ${roll.window}d Stability — ${metricKey.toUpperCase()}`;
+
+    const series = roll[metricKey] || [];
+    const W = 1140;
+    const H = 220;
+    const padL = 44;
+    const padR = 16;
+    const padT = 18;
+    const padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const minV = Math.min(...series, metricKey === 'vol' ? 0 : Math.min(...series));
+    const maxV = Math.max(...series);
+    const span = Math.max(maxV - minV, 1e-6);
+    const stepX = plotW / Math.max(series.length - 1, 1);
+
+    // Reference baseline (0 for Sharpe, 1 for Beta)
+    const refVal = metricKey === 'beta' ? 1.0 : 0.0;
+    if (refVal >= minV && refVal <= maxV) {
+      const refY = padT + ((maxV - refVal) / span) * plotH;
+      svg.appendChild(svgEl('line', { x1: padL, y1: refY.toFixed(1), x2: W - padR, y2: refY.toFixed(1), stroke: 'rgba(255,255,255,0.22)', 'stroke-dasharray': '4 4', 'stroke-width': 1 }));
+    }
+
+    const strokeColor = metricKey === 'sharpe' ? '#72d6ac' : (metricKey === 'beta' ? '#ffcb6b' : '#6ec1e4');
+    const d = series.map((v, i) => {
+      const x = padL + stepX * i;
+      const y = padT + ((maxV - Number(v)) / span) * plotH;
+      return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(' ');
+    svg.appendChild(svgEl('path', { d, fill: 'none', stroke: strokeColor, 'stroke-width': 2.5, 'stroke-linecap': 'round' }));
+
+    // Min/Max labels
+    const fmtVal = v => metricKey === 'vol' ? fmtPct(v, 1) : fmtDec(v, 2);
+    svg.appendChild(svgEl('text', { x: 4, y: padT + 8, fill: '#839296', 'font-size': 10, 'font-family': 'IBM Plex Mono, monospace' }, fmtVal(maxV)));
+    svg.appendChild(svgEl('text', { x: 4, y: H - padB, fill: '#839296', 'font-size': 10, 'font-family': 'IBM Plex Mono, monospace' }, fmtVal(minV)));
+
+    const hoverLine = svgEl('line', { x1: padL, y1: padT, x2: padL, y2: H - padB, stroke: strokeColor, 'stroke-dasharray': '4 4', 'stroke-width': 1.5, opacity: 0 });
+    svg.appendChild(hoverLine);
+
+    svg.onmousemove = (evt) => {
+      const rect = svg.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (evt.clientX - rect.left) / rect.width));
+      const idx = Math.round(ratio * (series.length - 1));
+      const x = padL + stepX * idx;
+      hoverLine.setAttribute('x1', x.toFixed(1));
+      hoverLine.setAttribute('x2', x.toFixed(1));
+      hoverLine.setAttribute('opacity', '1');
+      tooltip.textContent = `${roll.dates[idx]} · ${metricKey.toUpperCase()} ${fmtVal(series[idx])}`;
+      tooltip.style.left = `${Math.min(Math.max(evt.clientX - rect.left + 12, 12), rect.width - 190)}px`;
+      tooltip.style.top = '8px';
+      tooltip.classList.add('visible');
+    };
+    svg.onmouseleave = () => {
+      hoverLine.setAttribute('opacity', '0');
+      tooltip.classList.remove('visible');
+    };
+  }
+
+  function renderAttributionTab(snap) {
+    const attrContainer = document.getElementById('attributionSummaryContainer');
+    const heatmapContainer = document.getElementById('monthlyHeatmapContainer');
+    const ddContainer = document.getElementById('topDrawdownsContainer');
+    const diag = snap.diagnostics;
+
+    if (!diag) {
+      attrContainer.replaceChildren();
+      heatmapContainer.replaceChildren();
+      ddContainer.replaceChildren();
+      return;
+    }
+
+    // 1. Gross-to-Net Attribution & Exposure strip
+    const attr = diag.attribution;
+    const card = document.createElement('div');
+    card.className = 'status-card';
+    const rail = document.createElement('div');
+    rail.className = 'metric-rail signal-kpi-rail';
+    [
+      ['Gross Total Return', fmtSignedPct(attr.gross_total_return)],
+      ['Net Total Return', fmtSignedPct(attr.net_total_return)],
+      ['Cost Drag (Total)', fmtPct(attr.cost_drag_total)],
+      ['Cost Drag (Annual)', `${fmtDec(attr.cost_drag_annual_bps, 1)} bps/yr`],
+      ['Avg Invested Weight', fmtPct(attr.avg_invested_weight, 1)],
+      ['Avg Cash Buffer/De-risk', fmtPct(attr.avg_cash_weight, 1)],
+    ].forEach(([lbl, val]) => rail.appendChild(createMetricChip(lbl, val)));
+    card.appendChild(rail);
+    attrContainer.replaceChildren(card);
+
+    // 2. Rolling chart
+    renderRollingChart(snap, activeRollingMetric);
+
+    // 3. Monthly & Annual Returns Heatmap
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'YTD'];
+    const htbl = document.createElement('table');
+    htbl.className = 'research-table heatmap-table';
+    const hthead = document.createElement('thead');
+    const hhrow = document.createElement('tr');
+    const yth = document.createElement('th');
+    yth.textContent = 'Year';
+    hhrow.appendChild(yth);
+    months.forEach(mo => {
+      const th = document.createElement('th');
+      th.textContent = mo;
+      hhrow.appendChild(th);
+    });
+    hthead.appendChild(hhrow);
+    htbl.appendChild(hthead);
+
+    const htbody = document.createElement('tbody');
+    Object.entries(diag.monthly_returns || {}).forEach(([year, rowMap]) => {
+      const tr = document.createElement('tr');
+      const ytd = document.createElement('td');
+      ytd.textContent = year;
+      ytd.className = 'cell-strong';
+      tr.appendChild(ytd);
+
+      months.forEach(mo => {
+        const td = document.createElement('td');
+        if (rowMap[mo] == null) {
+          td.textContent = '·';
+          td.className = 'heatmap-empty';
+        } else {
+          const val = Number(rowMap[mo]);
+          td.textContent = `${val >= 0 ? '+' : ''}${(val * 100).toFixed(1)}%`;
+          const scale = mo === 'YTD' ? 0.25 : 0.08;
+          const intensity = Math.min(0.48, (Math.abs(val) / scale) * 0.44);
+          td.style.backgroundColor = val >= 0
+            ? `rgba(114, 214, 172, ${intensity.toFixed(2)})`
+            : `rgba(255, 143, 155, ${intensity.toFixed(2)})`;
+          if (mo === 'YTD') td.className = 'cell-strong';
+        }
+        tr.appendChild(td);
+      });
+      htbody.appendChild(tr);
+    });
+    htbl.appendChild(htbody);
+    heatmapContainer.replaceChildren(htbl);
+
+    // 4. Top-5 Drawdown Episodes
+    const dtbl = document.createElement('table');
+    dtbl.className = 'research-table';
+    const dthead = document.createElement('thead');
+    const dhrow = document.createElement('tr');
+    ['#', 'Peak Date', 'Trough Date', 'Recovery Date', 'Max Depth', 'Duration (days)'].forEach(lbl => {
+      const th = document.createElement('th');
+      th.textContent = lbl;
+      dhrow.appendChild(th);
+    });
+    dthead.appendChild(dhrow);
+    dtbl.appendChild(dthead);
+
+    const dtbody = document.createElement('tbody');
+    (diag.top_drawdowns || []).forEach((ep, idx) => {
+      const tr = document.createElement('tr');
+      [
+        String(idx + 1),
+        ep.peak_date,
+        ep.trough_date,
+        ep.recovery_date || 'Ongoing',
+        fmtPct(ep.depth, 2),
+        String(ep.duration_days),
+      ].forEach((val, cIdx) => {
+        const td = document.createElement('td');
+        td.textContent = val;
+        if (cIdx === 4) td.className = 'cell-danger';
+        tr.appendChild(td);
+      });
+      dtbody.appendChild(tr);
+    });
+    dtbl.appendChild(dtbody);
+    ddContainer.replaceChildren(dtbl);
+  }
+
   function renderSnapshot(snap) {
+    currentSnapshot = snap;
     outputOverlay.classList.remove('active');
     resultsSection.classList.remove('output-running');
 
-    const percent = value => `${(Number(value) * 100).toFixed(2)}%`;
-    const decimal = value => Number(value).toFixed(2);
-
-    // Render key metrics safely via DOM APIs (no innerHTML)
+    // 1. Key Metrics card
     const metricsCard = document.createElement('div');
     metricsCard.className = 'status-card';
     const metricsEyebrow = document.createElement('p');
@@ -360,25 +1087,54 @@
 
     const rail = document.createElement('div');
     rail.className = 'metric-rail';
-    const metricEntries = [
-      ['Total return', percent(snap.metrics.total_return)],
-      ['Annual return', percent(snap.metrics.annual_return)],
-      ['Volatility', percent(snap.metrics.volatility_annual)],
-      ['Sharpe', decimal(snap.metrics.sharpe_ratio)],
-      ['Max drawdown', percent(snap.metrics.max_drawdown)],
-      ['Sortino', decimal(snap.metrics.sortino_ratio)],
-      ['Calmar', snap.metrics.calmar_ratio == null ? '--' : decimal(snap.metrics.calmar_ratio)],
-      ['Turnover (p.a.)', percent(snap.metrics.annualized_turnover || 0)],
+    [
+      ['Total return', fmtPct(snap.metrics.total_return)],
+      ['Annual return', fmtPct(snap.metrics.annual_return)],
+      ['Volatility', fmtPct(snap.metrics.volatility_annual)],
+      ['Sharpe', fmtDec(snap.metrics.sharpe_ratio)],
+      ['Max drawdown', fmtPct(snap.metrics.max_drawdown)],
+      ['Sortino', fmtDec(snap.metrics.sortino_ratio)],
+      ['Calmar', snap.metrics.calmar_ratio == null ? '--' : fmtDec(snap.metrics.calmar_ratio)],
+      ['Turnover (p.a.)', fmtPct(snap.metrics.annualized_turnover || 0)],
       ['Days traded', String(snap.metrics.days_traded)],
-    ];
-    metricEntries.forEach(([labelText, valueText]) => {
+    ].forEach(([labelText, valueText]) => {
       rail.appendChild(createMetricChip(labelText, valueText));
     });
     metricsCard.appendChild(rail);
 
     const resultNodes = [metricsCard];
 
-    // Render Data Coverage & Research Integrity Audit card
+    // 2. Active & Tail Metrics card
+    if (snap.diagnostics) {
+      const act = snap.diagnostics.active_vs_primary;
+      const actEw = snap.diagnostics.active_vs_equal_weight;
+      const tail = snap.diagnostics.tail;
+
+      const activeCard = document.createElement('div');
+      activeCard.className = 'status-card';
+      const activeEyebrow = document.createElement('p');
+      activeEyebrow.className = 'eyebrow';
+      activeEyebrow.textContent = `Active & tail risk (vs. ${act.benchmark_label})`;
+      activeCard.appendChild(activeEyebrow);
+
+      const actRail = document.createElement('div');
+      actRail.className = 'metric-rail';
+      [
+        ['Alpha (p.a.)', fmtSignedPct(act.alpha_annual)],
+        ['Beta', fmtDec(act.beta)],
+        ['Info Ratio', fmtDec(act.information_ratio)],
+        ['Tracking Error', fmtPct(act.tracking_error_annual)],
+        ['Up / Down Capture', `${fmtDec(act.up_capture)}x / ${fmtDec(act.down_capture)}x`],
+        ['Active Share (EW)', actEw.active_share == null ? '--' : fmtPct(actEw.active_share, 1)],
+        ['Daily CVaR (95%)', fmtPct(tail.cvar_95)],
+        ['Skew / Kurtosis', `${fmtDec(tail.skewness)} / ${fmtDec(tail.excess_kurtosis)}`],
+        ['Ulcer Index', fmtPct(tail.ulcer_index)],
+      ].forEach(([lbl, val]) => actRail.appendChild(createMetricChip(lbl, val)));
+      activeCard.appendChild(actRail);
+      resultNodes.push(activeCard);
+    }
+
+    // 3. Data Coverage & Audit card
     if (snap.data_audit) {
       const audit = snap.data_audit;
       const auditCard = document.createElement('div');
@@ -412,19 +1168,14 @@
 
     resultsContainer.replaceChildren(...resultNodes);
 
-    // Render Chart
-    document.getElementById('equityEndVal').textContent = `₹${snap.equity_end.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
-    const chartMid = (snap.chart_max + snap.chart_min) / 2;
-    document.getElementById('chartAxisHigh').textContent = `₹${Math.round(snap.chart_max).toLocaleString('en-IN')}`;
-    document.getElementById('chartAxisMid').textContent = `₹${Math.round(chartMid).toLocaleString('en-IN')}`;
-    document.getElementById('chartAxisLow').textContent = `₹${Math.round(snap.chart_min).toLocaleString('en-IN')}`;
+    // 4. Equity Curve, Benchmarks & Drawdown
+    document.getElementById('equityEndVal').textContent =
+      `₹${snap.equity_end.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     document.getElementById('chartRangeVal').textContent = `${snap.start_date} → ${snap.end_date}`;
+    renderEquityOverlay(snap);
+    renderDrawdownChart(snap);
 
-    document.getElementById('svgLinePath').setAttribute('d', snap.chart_path);
-    document.getElementById('svgAreaPath').setAttribute('d', `${snap.chart_path} L 1172,332 L 28,332 Z`);
-    chartPoints = snap.chart_points || [];
-
-    // Render Holdings safely via DOM APIs (no innerHTML)
+    // 5. Holdings panel
     const holdingsList = document.getElementById('holdingsList');
     document.getElementById('holdingsCountVal').textContent = `${snap.holdings.length} names`;
 
@@ -441,7 +1192,6 @@
     snap.holdings.forEach(item => {
       const row = document.createElement('div');
       row.className = 'holding-row';
-
       const meta = document.createElement('div');
       meta.className = 'holding-meta';
 
@@ -466,33 +1216,64 @@
       fill.style.width = `${clampedPct}%`;
       track.appendChild(fill);
       row.appendChild(track);
-
       holdingNodes.push(row);
     });
     holdingsList.replaceChildren(...holdingNodes);
 
-    resultsSection.style.display = 'grid';
+    // 6. Populate Signal Lab & Attribution tabs
+    renderSignalLab(snap);
+    renderAttributionTab(snap);
+
+    resultsSection.style.display = 'block';
     finishJob();
   }
 
+  if (toggleEqualWeight) {
+    toggleEqualWeight.addEventListener('change', () => {
+      if (currentSnapshot) renderEquityOverlay(currentSnapshot);
+    });
+  }
+
+  document.querySelectorAll('#rollingMetricToggles .strat-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeRollingMetric = btn.dataset.rolling;
+      document.querySelectorAll('#rollingMetricToggles .strat-tab').forEach(b => {
+        b.classList.toggle('active', b === btn);
+      });
+      if (currentSnapshot) renderRollingChart(currentSnapshot, activeRollingMetric);
+    });
+  });
+
   equityChart.addEventListener('mousemove', (event) => {
-    if (!chartPoints.length) return;
+    if (!currentSnapshot || !currentSnapshot.chart_points || !currentSnapshot.chart_points.length) return;
+    const pts = currentSnapshot.chart_points;
     const bounds = equityChart.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
-    const pointIndex = Math.round(ratio * (chartPoints.length - 1));
-    const point = chartPoints[pointIndex];
-    const x = 28 + (1144 * pointIndex / Math.max(chartPoints.length - 1, 1));
-    const span = Math.max(chartPoints.reduce((max, item) => Math.max(max, item.value), -Infinity) - chartPoints.reduce((min, item) => Math.min(min, item.value), Infinity), 1e-9);
-    const low = chartPoints.reduce((min, item) => Math.min(min, item.value), Infinity);
-    const y = 332 - ((point.value - low) / span) * 304;
-    chartHoverLine.setAttribute('x1', x);
-    chartHoverLine.setAttribute('x2', x);
-    chartHoverDot.setAttribute('cx', x);
-    chartHoverDot.setAttribute('cy', y);
+    const idx = Math.round(ratio * (pts.length - 1));
+    const pt = pts[idx];
+    const x = 28 + (1144 * idx / Math.max(pts.length - 1, 1));
+    const low = Number(equityChart.dataset.yLow || 0);
+    const span = Number(equityChart.dataset.ySpan || 1);
+    const y = 332 - ((Number(pt.value) - low) / span) * 304;
+
+    chartHoverLine.setAttribute('x1', x.toFixed(1));
+    chartHoverLine.setAttribute('x2', x.toFixed(1));
+    chartHoverDot.setAttribute('cx', x.toFixed(1));
+    chartHoverDot.setAttribute('cy', y.toFixed(1));
     chartHoverLine.setAttribute('opacity', '1');
     chartHoverDot.setAttribute('opacity', '1');
-    chartTooltip.innerText = `${point.date}  ·  ₹${point.value.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
-    chartTooltip.style.left = `${Math.min(Math.max(event.clientX - bounds.left + 12, 12), bounds.width - 180)}px`;
+
+    const parts = [`${pt.date}`, `Strat ${fmtInr(pt.value)}`];
+    const diag = currentSnapshot.diagnostics;
+    if (diag && diag.primary_benchmark && diag.primary_benchmark.points && diag.primary_benchmark.points[idx]) {
+      parts.push(`Bench ${fmtInr(diag.primary_benchmark.points[idx].value)}`);
+    }
+    if (toggleEqualWeight && toggleEqualWeight.checked && diag && diag.equal_weight_benchmark && diag.equal_weight_benchmark.points && diag.equal_weight_benchmark.points[idx]) {
+      parts.push(`EW ${fmtInr(diag.equal_weight_benchmark.points[idx].value)}`);
+    }
+
+    chartTooltip.textContent = parts.join('  ·  ');
+    chartTooltip.style.left = `${Math.min(Math.max(event.clientX - bounds.left + 12, 12), bounds.width - 280)}px`;
     chartTooltip.style.top = `${Math.max(event.clientY - bounds.top - 46, 8)}px`;
     chartTooltip.classList.add('visible');
   });
@@ -503,56 +1284,22 @@
     chartTooltip.classList.remove('visible');
   });
 
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    resetUI();
-
-    const formData = new FormData(form);
-    const payload = {};
-    formData.forEach((val, key) => {
-      const fieldSection = form.querySelector(`[name="${key}"]`)?.closest('.strat-fields');
-      if (fieldSection && fieldSection.style.display === 'none') {
-        return; // skip inactive strategy fields
-      }
-      if (val !== '') payload[key] = val;
-    });
-
-    try {
-      const resp = await fetch('/api/backtest/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-
-      if (!resp.ok) {
-        throw new Error(`Server returned HTTP ${resp.status}`);
-      }
-
-      const jobData = await resp.json();
-      connectWebSocket(jobData.job_id);
-    } catch (err) {
-      showError('Failed to launch backtest: ' + err.message);
-    }
-  });
-
-  function connectWebSocket(jobId) {
+  function connectJobStream(jobId, onComplete) {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws/backtest/${jobId}`;
     let ws = null;
-
     try {
       ws = new WebSocket(wsUrl);
     } catch (e) {
-      pollFallback(jobId);
+      pollJobStatus(jobId, onComplete);
       return;
     }
 
     ws.onmessage = (evt) => {
       const data = JSON.parse(evt.data);
       updateProgress(data.progress, data.status_message, data.status);
-
-      if (data.status === 'COMPLETED' && data.snapshot) {
-        renderSnapshot(data.snapshot);
+      if (data.status === 'COMPLETED') {
+        onComplete(data);
         ws.close();
       } else if (data.status === 'FAILED') {
         showError(data.error || data.status_message);
@@ -561,20 +1308,19 @@
     };
 
     ws.onerror = () => {
-      pollFallback(jobId);
+      pollJobStatus(jobId, onComplete);
     };
   }
 
-  function pollFallback(jobId) {
+  function pollJobStatus(jobId, onComplete) {
     const interval = setInterval(async () => {
       try {
         const resp = await fetch(`/api/backtest/jobs/${jobId}`);
         const data = await resp.json();
         updateProgress(data.progress, data.status_message, data.status);
-
-        if (data.status === 'COMPLETED' && data.snapshot) {
+        if (data.status === 'COMPLETED') {
           clearInterval(interval);
-          renderSnapshot(data.snapshot);
+          onComplete(data);
         } else if (data.status === 'FAILED') {
           clearInterval(interval);
           showError(data.error || data.status_message);
@@ -583,8 +1329,86 @@
         clearInterval(interval);
         showError('Polling error: ' + err.message);
       }
-    }, 600);
+    }, 500);
   }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    resetUI('Submitting backtest job...');
+    switchTab('overview');
+
+    const formData = new FormData(form);
+    const payload = {};
+    formData.forEach((val, key) => {
+      const fieldSection = form.querySelector(`[name="${key}"]`)?.closest('.strat-fields');
+      if (fieldSection && fieldSection.style.display === 'none') {
+        return;
+      }
+      if (val !== '') payload[key] = val;
+    });
+
+    try {
+      const resp = await fetch('/api/backtest/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) {
+        const errBody = await resp.json().catch(() => ({}));
+        throw new Error(errBody.detail || `Server returned HTTP ${resp.status}`);
+      }
+      const jobData = await resp.json();
+      connectJobStream(jobData.job_id, (data) => {
+        if (data.snapshot) renderSnapshot(data.snapshot);
+      });
+    } catch (err) {
+      showError('Failed to launch backtest: ' + err.message);
+    }
+  });
+
+  async function launchSignalComparison() {
+    compareTopBtn.disabled = true;
+    compareInlineBtn.disabled = true;
+    resetUI('Comparing all registered alpha signals...');
+    switchTab('signals');
+
+    const startVal = form.querySelector('[name="start_date"]')?.value || '2022-01-01';
+    const endVal = form.querySelector('[name="end_date"]')?.value || '';
+    const sampleEvery = form.querySelector('[name="rebalance_every"]')?.value || '21';
+
+    const payload = {
+      start_date: startVal,
+      sample_every: Number(sampleEvery),
+      primary_horizon: Number(sampleEvery),
+    };
+    if (endVal) payload.end_date = endVal;
+
+    try {
+      const resp = await fetch('/api/signals/compare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) {
+        const errBody = await resp.json().catch(() => ({}));
+        throw new Error(errBody.detail || `Server returned HTTP ${resp.status}`);
+      }
+      const jobData = await resp.json();
+      connectJobStream(jobData.job_id, (data) => {
+        outputOverlay.classList.remove('active');
+        resultsSection.classList.remove('output-running');
+        if (data.signal_comparison) {
+          renderSignalComparison(data.signal_comparison);
+        }
+        finishJob();
+      });
+    } catch (err) {
+      showError('Failed to compare signals: ' + err.message);
+    }
+  }
+
+  if (compareTopBtn) compareTopBtn.addEventListener('click', launchSignalComparison);
+  if (compareInlineBtn) compareInlineBtn.addEventListener('click', launchSignalComparison);
 })();
 </script>
 {% endblock %}

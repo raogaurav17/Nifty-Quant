@@ -106,9 +106,11 @@ async def test_web_api_endpoints():
             "vol_lookback_days": "30",
         }
 
-        # Unauthenticated request must be rejected
+        # Unauthenticated requests must be rejected
         unauth_resp = await client.post("/api/backtest/run", json=payload)
         assert unauth_resp.status_code == 401
+        unauth_cmp = await client.post("/api/signals/compare", json={"start_date": "2024-01-01"})
+        assert unauth_cmp.status_code == 401
 
         # Register and get auth token
         reg_resp = await client.post("/auth/register", json={
@@ -130,8 +132,24 @@ async def test_web_api_endpoints():
         bad_date = await client.post("/api/backtest/run", json={"start_date": "not-a-date"}, headers=headers)
         assert bad_date.status_code == 422
 
-        # Authenticated run with Phase 1 parameters succeeds
+        bad_port = await client.post("/api/backtest/run", json={"portfolio": "unknown_port"}, headers=headers)
+        assert bad_port.status_code == 422
+
+        bad_bench = await client.post("/api/backtest/run", json={"benchmark": "unknown_bench"}, headers=headers)
+        assert bad_bench.status_code == 422
+
+        bad_buf = await client.post(
+            "/api/backtest/run", json={"top_k": "10", "buffer_k": "5"}, headers=headers
+        )
+        assert bad_buf.status_code == 422
+
+        # Authenticated run with Phase 1 + Phase 2 parameters succeeds
         payload.update({
+            "portfolio": "risk_parity",
+            "benchmark": "equal_weight",
+            "buffer_k": "8",
+            "min_trade_delta": "0.01",
+            "cov_estimator": "ledoit_wolf",
             "rebalance_every": "10",
             "execution_timing": "close",
             "risk_free_rate": "0.065",
@@ -146,7 +164,7 @@ async def test_web_api_endpoints():
 
         job_id = data["job_id"]
 
-        # Wait briefly for completion so mocked prices remain active and verify audit payload
+        # Wait briefly for completion so mocked prices remain active and verify audit & diagnostics
         deadline = time.time() + 5.0
         status_data = {}
         while time.time() < deadline:
@@ -160,10 +178,45 @@ async def test_web_api_endpoints():
         assert status_data["job_id"] == job_id
         assert status_data["status"] == "COMPLETED"
         snap = status_data["snapshot"]
+        assert snap["portfolio_method"] == "risk_parity"
         assert snap["metrics"]["risk_free_rate"] == pytest.approx(0.065)
         assert "annualized_turnover" in snap["metrics"]
         assert snap["data_audit"] is not None
         assert snap["data_audit"]["execution_timing"] == "close"
+        assert snap["diagnostics"] is not None
+        assert snap["diagnostics"]["primary_benchmark"]["name"] == "equal_weight"
+        assert "monthly_returns" in snap["diagnostics"]
+        assert "attribution" in snap["diagnostics"]
+
+        # Test POST /api/signals/compare (invalid rejected, valid completes)
+        bad_cmp = await client.post(
+            "/api/signals/compare",
+            json={"strategies": ["nonexistent"], "start_date": "2024-01-01"},
+            headers=headers,
+        )
+        assert bad_cmp.status_code == 422
+
+        cmp_resp = await client.post(
+            "/api/signals/compare",
+            json={"start_date": "2024-01-01", "end_date": "2024-03-01", "sample_every": 10},
+            headers=headers,
+        )
+        assert cmp_resp.status_code == 200
+        cmp_job_id = cmp_resp.json()["job_id"]
+        cmp_data = {}
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            r_cmp = await client.get(f"/api/backtest/jobs/{cmp_job_id}")
+            assert r_cmp.status_code == 200
+            cmp_data = r_cmp.json()
+            if cmp_data["status"] in ("COMPLETED", "FAILED"):
+                break
+            time.sleep(0.05)
+
+        assert cmp_data["status"] == "COMPLETED"
+        assert cmp_data["job_type"] == "signal_compare"
+        assert "signal_comparison" in cmp_data
+        assert "correlation_matrix" in cmp_data["signal_comparison"]
 
 
 @pytest.mark.anyio
@@ -217,6 +270,15 @@ async def test_dashboard_renders_phase1_controls_and_security_headers():
         assert 'name="execution_timing"' in html
         assert 'name="risk_free_rate"' in html
         assert 'name="forecast_horizon"' in html
+        assert 'name="portfolio"' in html
+        assert 'name="benchmark"' in html
+        assert 'name="buffer_k"' in html
+        assert 'name="min_trade_delta"' in html
+        assert 'name="cov_estimator"' in html
+        assert 'id="tabBtn-overview"' in html
+        assert 'id="tabBtn-signals"' in html
+        assert 'id="tabBtn-attribution"' in html
+        assert 'id="compareSignalsBtn"' in html
         assert 'data-async-submit="true"' in html
         assert 'rel="icon"' in html
         assert html.count("(() => {") >= 2

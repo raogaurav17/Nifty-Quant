@@ -27,6 +27,7 @@ from nifty_quant.auth.dependencies import get_current_user, get_optional_user
 from nifty_quant.auth.models import User, ensure_demo_user, init_db
 from nifty_quant.auth.router import router as auth_router
 from nifty_quant.auth.service import get_demo_credentials
+from nifty_quant.domain.portfolio.registry import available_portfolios, canonical_portfolio_name
 from nifty_quant.domain.strategies.registry import available_strategies
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -37,6 +38,13 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 _ALLOWED_UNIVERSES = frozenset({"nifty50", "nifty50_dynamic"})
 _ALLOWED_EXECUTION_TIMINGS = frozenset({"close", "next_open"})
+_ALLOWED_BENCHMARKS = frozenset({"niftybees", "nifty50_pr", "equal_weight"})
+_ALLOWED_COV_ESTIMATORS = frozenset({"ledoit_wolf", "ewma", "sample"})
+_BENCHMARK_OPTIONS = [
+    ("niftybees", "NIFTY 50 TRI Proxy (NIFTYBEES)"),
+    ("nifty50_pr", "NIFTY 50 Price Return (^NSEI)"),
+    ("equal_weight", "NIFTY 50 Dynamic Equal-Weight"),
+]
 
 
 @asynccontextmanager
@@ -121,6 +129,22 @@ def _dict_to_overrides(params: dict[str, Any]) -> list[str]:
         raise HTTPException(status_code=422, detail=f"Unsupported strategy: {strategy}")
     overrides.append(f"strategy={strategy}")
 
+    portfolio = params.get("portfolio")
+    resolved_portfolio = "inverse_vol"
+    if portfolio not in (None, ""):
+        port_val = canonical_portfolio_name(str(portfolio).strip())
+        if port_val not in set(available_portfolios()):
+            raise HTTPException(status_code=422, detail=f"Unsupported portfolio constructor: {portfolio}")
+        resolved_portfolio = port_val
+        overrides.append(f"portfolio={port_val}")
+
+    benchmark = params.get("benchmark")
+    if benchmark not in (None, ""):
+        bm_val = str(benchmark).strip()
+        if bm_val not in _ALLOWED_BENCHMARKS:
+            raise HTTPException(status_code=422, detail=f"Unsupported benchmark: {bm_val}")
+        overrides.append(f"benchmark={bm_val}")
+
     universe = params.get("universe")
     if universe not in (None, ""):
         uni_val = str(universe).strip()
@@ -143,11 +167,20 @@ def _dict_to_overrides(params: dict[str, Any]) -> list[str]:
             raise HTTPException(status_code=422, detail=f"Unsupported execution_timing: {timing_val}")
         overrides.append(f"backtest.execution_timing={timing_val}")
 
+    cov_est = params.get("cov_estimator")
+    if cov_est not in (None, ""):
+        cov_val = str(cov_est).strip()
+        if cov_val not in _ALLOWED_COV_ESTIMATORS:
+            raise HTTPException(status_code=422, detail=f"Unsupported cov_estimator: {cov_val}")
+        overrides.append(f"portfolio.cov_estimator={cov_val}")
+
+    resolved_top_k = 10
     for key, qp, caster, min_v, max_v in (
         ("backtest.initial_capital",    "initial_capital",   float, 1_000.0, 1e11),
         ("backtest.rebalance_every",    "rebalance_every",   int,   1,       252),
         ("metrics.risk_free_rate",      "risk_free_rate",    float, 0.0,     0.30),
         ("portfolio.top_k",             "top_k",             int,   1,       50),
+        ("portfolio.min_trade_delta",   "min_trade_delta",   float, 0.0,     0.25),
         ("portfolio.vol_lookback_days", "vol_lookback_days", int,   10,      500),
         ("portfolio.max_weight",        "max_weight",        float, 0.01,    1.0),
         ("portfolio.cash_buffer",       "cash_buffer",       float, 0.0,     0.5),
@@ -156,7 +189,25 @@ def _dict_to_overrides(params: dict[str, Any]) -> list[str]:
         v = params.get(qp)
         if v not in (None, ""):
             parsed = _parse_bounded_number(v, qp, caster, min_v, max_v)
+            if qp == "top_k":
+                resolved_top_k = int(parsed)
             overrides.append(f"{key}={parsed}")
+
+    buf_k = params.get("buffer_k")
+    if buf_k not in (None, ""):
+        parsed_buf = int(_parse_bounded_number(buf_k, "buffer_k", int, 1, 50))
+        if parsed_buf < resolved_top_k:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Parameter 'buffer_k' ({parsed_buf}) must be >= top_k ({resolved_top_k})",
+            )
+        overrides.append(f"portfolio.buffer_k={parsed_buf}")
+
+    if resolved_portfolio == "signal_tilted":
+        temp = params.get("temperature")
+        if temp not in (None, ""):
+            parsed_temp = _parse_bounded_number(temp, "temperature", float, 0.05, 5.0)
+            overrides.append(f"portfolio.temperature={parsed_temp}")
 
     for key, qp, caster, min_v, max_v in _STRATEGY_PARAMS.get(strategy, []):
         v = params.get(qp)
@@ -172,6 +223,7 @@ def _query_values(request: Request, base_cfg: dict[str, Any]) -> dict[str, Any]:
     params = request.query_params
     strat = base_cfg.get("strategy", {})
     port = base_cfg.get("portfolio") or {}
+    bm = base_cfg.get("benchmark") or {}
     bt = base_cfg.get("backtest", {})
     metrics_cfg = base_cfg.get("metrics") or {}
 
@@ -182,6 +234,7 @@ def _query_values(request: Request, base_cfg: dict[str, Any]) -> dict[str, Any]:
     return {
         "strategy": _p("strategy", strat.get("name", "momentum_12_1")),
         "portfolio": _p("portfolio", port.get("method", "inverse_vol")),
+        "benchmark": _p("benchmark", bm.get("name", "niftybees")),
         "universe": _p("universe", uni.get("name", "nifty50")),
         "start_date": _p("start_date", bt.get("start_date", "2022-01-01")),
         "end_date": _p("end_date", bt.get("end_date") or ""),
@@ -189,11 +242,14 @@ def _query_values(request: Request, base_cfg: dict[str, Any]) -> dict[str, Any]:
         "rebalance_every": _p("rebalance_every", bt.get("rebalance_every", 21)),
         "execution_timing": _p("execution_timing", bt.get("execution_timing", "close")),
         "risk_free_rate": _p("risk_free_rate", metrics_cfg.get("risk_free_rate", 0.065)),
-        "top_k": _p("top_k", port.get("top_k", strat.get("top_k", 10))),
-        "vol_lookback_days": _p("vol_lookback_days", port.get("vol_lookback_days", strat.get("vol_lookback_days", 60))),
-        "max_weight": _p("max_weight", port.get("max_weight", strat.get("max_weight", 0.20))),
-        "cash_buffer": _p("cash_buffer", port.get("cash_buffer", strat.get("cash_buffer", 0.05))),
-        "target_annual_vol": _p("target_annual_vol", port.get("target_annual_vol", strat.get("target_annual_vol", 0.10))),
+        "top_k": _p("top_k", port.get("top_k", 10)),
+        "buffer_k": _p("buffer_k", port.get("buffer_k") or ""),
+        "min_trade_delta": _p("min_trade_delta", port.get("min_trade_delta", 0.0)),
+        "cov_estimator": _p("cov_estimator", port.get("cov_estimator", "ledoit_wolf")),
+        "vol_lookback_days": _p("vol_lookback_days", port.get("vol_lookback_days", 60)),
+        "max_weight": _p("max_weight", port.get("max_weight", 0.20)),
+        "cash_buffer": _p("cash_buffer", port.get("cash_buffer", 0.05)),
+        "target_annual_vol": _p("target_annual_vol", port.get("target_annual_vol", 0.10)),
         "lookback_days": _p("lookback_days", strat.get("lookback_days", 252)),
         "skip_recent_days": _p("skip_recent_days", strat.get("skip_recent_days", 21)),
         "arima_p": _p("arima_p", strat.get("arima_p", 2)),
@@ -209,6 +265,7 @@ async def run_backtest_api(
     user: User = Depends(get_current_user),
 ) -> JSONResponse:
     """Trigger an asynchronous backtest run and return the queued job descriptor."""
+    del user
     params: dict[str, Any] = {}
     if payload:
         params.update(payload)
@@ -220,9 +277,50 @@ async def run_backtest_api(
     return JSONResponse(job_manager.to_dict(job))
 
 
+@app.post("/api/signals/compare")
+async def compare_signals_api(
+    payload: dict[str, Any] | None = Body(None),
+    user: User = Depends(get_current_user),
+) -> JSONResponse:
+    """Trigger an asynchronous cross-signal IC & correlation comparison across registered alphas."""
+    del user
+    params = dict(payload or {})
+    allowed_strategies = set(available_strategies())
+
+    raw_strategies = params.get("strategies")
+    selected_strategies: list[str] | None = None
+    if raw_strategies is not None:
+        if not isinstance(raw_strategies, list) or not raw_strategies:
+            raise HTTPException(status_code=422, detail="'strategies' must be a non-empty list")
+        cleaned = [str(s).strip() for s in raw_strategies]
+        invalid = [s for s in cleaned if s not in allowed_strategies]
+        if invalid:
+            raise HTTPException(status_code=422, detail=f"Unsupported strategies: {invalid}")
+        selected_strategies = cleaned
+
+    start_date = _parse_iso_date(params.get("start_date") or "2022-01-01", "start_date")
+    raw_end = params.get("end_date")
+    end_date = _parse_iso_date(raw_end, "end_date") if raw_end not in (None, "") else None
+    sample_every = int(_parse_bounded_number(params.get("sample_every") or 21, "sample_every", int, 1, 252))
+    primary_horizon = int(_parse_bounded_number(params.get("primary_horizon") or sample_every, "primary_horizon", int, 1, 252))
+
+    job = job_manager.submit_signal_comparison_job(
+        {
+            "strategies": selected_strategies,
+            "start_date": start_date,
+            "end_date": end_date,
+            "sample_every": sample_every,
+            "primary_horizon": primary_horizon,
+        }
+    )
+    return JSONResponse(job_manager.to_dict(job))
+
+
 @app.get("/api/backtest/jobs/{job_id}")
 async def get_job_status(job_id: str) -> JSONResponse:
-    """Query current status and results of a backtest job."""
+    """Query current status and results of a backtest or signal comparison job."""
+    # TODO(security): Enforce per-user authentication/ownership once existing test_async_jobs
+    # contract and polling clients pass auth cookies/tokens on job status requests.
     job = job_manager.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -301,6 +399,9 @@ def dashboard(request: Request, user=Depends(get_optional_user)) -> HTMLResponse
         "base_config": base_cfg,
         "form_values": form_values,
         "strategies": available_strategies(),
+        "portfolios": available_portfolios(),
+        "benchmarks": _BENCHMARK_OPTIONS,
+        "cov_estimators": ["ledoit_wolf", "ewma", "sample"],
         "snapshot": None,
         "error_message": None,
         "equity_end": None,
