@@ -122,3 +122,29 @@ def test_interval_registry_persistence(tmp_path: Path):
     target = DateInterval(date(2023, 1, 1), date(2023, 2, 15))
     gaps = reg2.get_missing_gaps("RELIANCE.NS", target)
     assert gaps == [DateInterval(date(2023, 2, 1), date(2023, 2, 15))]
+
+
+def test_interval_registry_logs_warning_on_corrupt_json(tmp_path: Path, caplog):
+    import logging
+
+    reg_file = tmp_path / "intervals.json"
+    reg_file.write_text("{not valid json", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="nifty_quant.infrastructure.data.date_intervals"):
+        reg = IntervalRegistry(reg_file)
+
+    assert reg.get_intervals("RELIANCE.NS") == []
+    assert "Failed to load interval registry" in caplog.text
+
+
+def test_interval_registry_logs_warning_on_invalid_schema_json(tmp_path: Path, caplog):
+    import logging
+
+    reg_file = tmp_path / "intervals.json"
+    reg_file.write_text('["not", "a", "dict"]', encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="nifty_quant.infrastructure.data.date_intervals"):
+        reg = IntervalRegistry(reg_file)
+
+    assert reg.get_intervals("RELIANCE.NS") == []
+    assert "Failed to load interval registry" in caplog.text

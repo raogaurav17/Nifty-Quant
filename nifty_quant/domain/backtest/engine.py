@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 import logging
 from typing import Callable
 
@@ -195,6 +195,47 @@ class BacktestEngine:
         if progress_callback:
             progress_callback(0.45, "Simulating strategy rebalances and portfolio drift...")
 
+        if eval_dates[0].date() > requested_eval_start + timedelta(days=10):
+            msg = (
+                f"Effective evaluation start ({eval_dates[0].date()}) is later than requested "
+                f"start ({requested_eval_start}); data appears front-truncated."
+            )
+            audit_warnings.append(msg)
+            logger.warning(msg)
+
+        partial_coverage: list[tuple[str, int, int, float]] = []
+        if loaded_symbols and len(eval_dates) > 0:
+            eval_valid = prices.loc[eval_dates, loaded_symbols].notna().to_numpy(dtype=bool)
+            sym_to_j = {s: j for j, s in enumerate(loaded_symbols)}
+            active_counts = np.zeros(len(loaded_symbols), dtype=int)
+            valid_counts = np.zeros(len(loaded_symbols), dtype=int)
+            for i, dt in enumerate(eval_dates):
+                for s in universe_provider.get_constituents(dt):
+                    j = sym_to_j.get(s)
+                    if j is not None:
+                        active_counts[j] += 1
+                        if eval_valid[i, j]:
+                            valid_counts[j] += 1
+            for j, s in enumerate(loaded_symbols):
+                act = int(active_counts[j])
+                if act > 0:
+                    miss = act - int(valid_counts[j])
+                    miss_ratio = miss / act
+                    if miss_ratio > 0.10:
+                        partial_coverage.append((s, miss, act, miss_ratio))
+        if partial_coverage:
+            preview = ", ".join(
+                f"{sym} ({miss}/{act}, {ratio:.0%})"
+                for sym, miss, act, ratio in partial_coverage[:8]
+            )
+            suffix = f" (+{len(partial_coverage) - 8} more)" if len(partial_coverage) > 8 else ""
+            msg = (
+                f"{len(partial_coverage)} constituent(s) have partial price coverage "
+                f"(missing >10% of active eval days): {preview}{suffix}."
+            )
+            audit_warnings.append(msg)
+            logger.warning(msg)
+
         (
             equity_curve,
             net_returns,
@@ -211,6 +252,7 @@ class BacktestEngine:
             initial_capital=initial_capital,
             effective_timing=effective_timing,
             progress_callback=progress_callback,
+            audit_warnings=audit_warnings,
         )
 
         if progress_callback:
@@ -273,9 +315,11 @@ class BacktestEngine:
         sig_dt: pd.Timestamp,
         columns: pd.Index,
         prev_weights: np.ndarray | None = None,
+        membership_dt: pd.Timestamp | None = None,
     ) -> tuple[np.ndarray, dict[str, float]]:
         """Invoke strategy strictly point-in-time on active eligible constituents."""
-        active_symbols = universe.get_constituents(sig_dt)
+        active_dt = membership_dt if membership_dt is not None else sig_dt
+        active_symbols = universe.get_constituents(active_dt)
         eligible_symbols = [
             s for s in active_symbols
             if s in prices.columns and pd.notna(prices.loc[sig_dt, s])
@@ -314,6 +358,7 @@ class BacktestEngine:
         initial_capital: float,
         effective_timing: str,
         progress_callback: Callable[[float, str], None] | None = None,
+        audit_warnings: list[str] | None = None,
     ) -> tuple[pd.Series, pd.Series, pd.Series, pd.DataFrame, pd.Series, pd.DataFrame]:
         """Run day-by-day share-drifting portfolio simulation with realistic turnover and costs."""
         columns = prices.columns
@@ -335,6 +380,30 @@ class BacktestEngine:
         has_any_valid_signal_date = any(
             _signal_date_for(dt)[1] >= min_history for dt in eval_dates
         )
+
+        if not has_any_valid_signal_date:
+            msg = (
+                f"Insufficient price history for strategy min_history_days={min_history}; "
+                "falling back to equal-weight allocation."
+            )
+            logger.warning(msg)
+            if audit_warnings is not None:
+                audit_warnings.append(msg)
+        else:
+            leading_cash_days = 0
+            for dt in eval_dates:
+                s_dt, s_loc = _signal_date_for(dt)
+                if s_dt is not None and s_loc >= min_history:
+                    break
+                leading_cash_days += 1
+            if leading_cash_days > 0:
+                msg = (
+                    f"Portfolio held 100% cash for {leading_cash_days} leading evaluation day(s) "
+                    f"while waiting for strategy warmup (min_history_days={min_history})."
+                )
+                logger.warning(msg)
+                if audit_warnings is not None:
+                    audit_warnings.append(msg)
 
         estimated_rebalances = max(1, (n_days + self.rebalance_every - 1) // self.rebalance_every)
         rebalances_done = 0
@@ -373,15 +442,23 @@ class BacktestEngine:
                 and sig_dt is not None
                 and np.any(current_weights > 1e-12)
             ):
-                active_set = set(universe.get_constituents(sig_dt))
+                active_set = set(universe.get_constituents(dt))
                 for col, idx in col_to_idx.items():
                     if current_weights[idx] > 1e-12 and col not in active_set:
                         reconstitution_exit = True
                         break
 
-            def _resolve_target(pre_trade_weights: np.ndarray) -> np.ndarray | None:
+            raw_ret = daily_returns.loc[dt].reindex(columns).to_numpy(dtype=float)
+            delisted_held_mask = (current_weights > 1e-12) & (~np.isfinite(raw_ret))
+            force_rebalance = bool(np.any(delisted_held_mask))
+            clean_ret = np.where(np.isfinite(raw_ret), raw_ret, 0.0)
+
+            def _resolve_target(
+                pre_trade_weights: np.ndarray,
+                force_rebalance: bool = False,
+            ) -> np.ndarray | None:
                 nonlocal last_scheduled_idx, rebalances_done
-                if not (scheduled_rebalance or reconstitution_exit):
+                if not (scheduled_rebalance or reconstitution_exit or force_rebalance):
                     return None
 
                 computed: np.ndarray | None = None
@@ -393,6 +470,7 @@ class BacktestEngine:
                         sig_dt=sig_dt,
                         columns=columns,
                         prev_weights=pre_trade_weights,
+                        membership_dt=dt,
                     )
                     if scheduled_rebalance:
                         last_scheduled_idx = i
@@ -403,7 +481,7 @@ class BacktestEngine:
                 elif not has_any_valid_signal_date:
                     ref_dt = sig_dt if sig_dt is not None else dt
                     active_syms = [
-                        s for s in universe.get_constituents(ref_dt)
+                        s for s in universe.get_constituents(dt)
                         if s in prices.columns and pd.notna(prices.loc[ref_dt, s])
                     ]
                     computed = np.zeros(n_assets, dtype=float)
@@ -420,10 +498,6 @@ class BacktestEngine:
                     date_str = dt.strftime("%Y-%m-%d") if hasattr(dt, "strftime") else str(dt)
                     progress_callback(pct, f"Rebalancing strategy ({rebalances_done}) - {date_str}")
                 return computed
-
-            raw_ret = daily_returns.loc[dt].reindex(columns).to_numpy(dtype=float)
-            delisted_held_mask = (current_weights > 1e-12) & (~np.isfinite(raw_ret))
-            clean_ret = np.where(np.isfinite(raw_ret), raw_ret, 0.0)
 
             if effective_timing == "next_open":
                 p_loc = int(price_index.get_loc(dt))
@@ -454,8 +528,8 @@ class BacktestEngine:
                     open_weights = np.zeros(n_assets, dtype=float)
 
                 # 2. Resolve target weights using actual open-drifted weights
-                target_w = _resolve_target(open_weights)
-                if target_w is None and np.any(delisted_held_mask):
+                target_w = _resolve_target(open_weights, force_rebalance=force_rebalance)
+                if target_w is None and force_rebalance:
                     target_w = open_weights.copy()
                     target_w[delisted_held_mask] = 0.0
 
@@ -493,8 +567,8 @@ class BacktestEngine:
                     drifted_weights = np.zeros(n_assets, dtype=float)
 
                 # 2. Resolve target weights using actual close-drifted weights
-                target_w = _resolve_target(drifted_weights)
-                if target_w is None and np.any(delisted_held_mask):
+                target_w = _resolve_target(drifted_weights, force_rebalance=force_rebalance)
+                if target_w is None and force_rebalance:
                     target_w = drifted_weights.copy()
                     target_w[delisted_held_mask] = 0.0
 

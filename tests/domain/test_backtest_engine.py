@@ -1,4 +1,5 @@
 from datetime import date
+import numpy as np
 import pytest
 import pandas as pd
 
@@ -148,4 +149,54 @@ def test_build_recent_trades_filters_zero_turnover():
     recent = _build_recent_trades(result)
     assert len(recent) == 1
     assert recent[0]["turnover"] == 0.5
+
+
+def test_long_gap_exceeding_max_ffill_reallocates_into_active_stocks():
+    class EqualWeightShortStrategy(Strategy):
+        @property
+        def min_history_days(self) -> int:
+            return 1
+
+        def select_and_weight(
+            self,
+            prices: pd.DataFrame,
+            daily_returns: pd.DataFrame,
+            as_of: pd.Timestamp,
+        ) -> pd.Series:
+            cols = list(prices.columns)
+            return pd.Series(1.0 / len(cols), index=cols) if cols else pd.Series(dtype=float)
+
+    dates = pd.date_range("2023-01-02", periods=20, freq="B")
+    df_a = pd.DataFrame({"adj_close": np.linspace(100.0, 120.0, 20)}, index=dates)
+    # BBB has an 8-trading-day interior gap (days 4..11 missing), exceeding max_ffill_days=5
+    keep_mask = np.ones(20, dtype=bool)
+    keep_mask[4:12] = False
+    df_b = pd.DataFrame({"adj_close": np.linspace(100.0, 100.0, 20)[keep_mask]}, index=dates[keep_mask])
+
+    engine = BacktestEngine(
+        price_repo=FakePriceRepository({"AAA": df_a, "BBB": df_b}),
+        execution_model=ZeroCostExecutionModel(),
+        strategy=EqualWeightShortStrategy(),
+        rebalance_every=30,  # no scheduled rebalance after entry
+        max_ffill_days=5,
+    )
+    result = engine.run(
+        symbols=DynamicUniverseProvider(
+            {
+                "name": "gap_test",
+                "baseline_date": "2023-01-01",
+                "baseline_constituents": ["AAA", "BBB"],
+                "reconstitutions": [],
+            }
+        ),
+        start_date=dates[0].date(),
+        end_date=dates[-1].date(),
+        initial_capital=10_000.0,
+    )
+
+    # Days 4..8 are forward-filled (5 days); day 9 (6th missing day) hits NaN and forces reallocation
+    assert result.weights[dates[8]]["BBB"] > 0.0
+    assert result.weights[dates[9]]["BBB"] == pytest.approx(0.0)
+    assert result.weights[dates[9]]["AAA"] == pytest.approx(1.0)
+    assert result.trades.loc[dates[9], "turnover"] > 0.0
 

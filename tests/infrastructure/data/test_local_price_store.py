@@ -85,3 +85,95 @@ def test_local_price_store_rejects_path_traversal(tmp_path: Path):
     store = LocalPriceStore(tmp_path, storage_format="csv")
     with pytest.raises(ValueError):
         store.read("../evil")
+
+
+def test_detect_format_auto_uses_find_spec(tmp_path: Path, monkeypatch):
+    import importlib.util
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "pyarrow" else None)
+    assert LocalPriceStore(tmp_path, storage_format="auto")._storage_format == "parquet"
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "fastparquet" else None)
+    assert LocalPriceStore(tmp_path, storage_format="auto")._storage_format == "parquet"
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
+    assert LocalPriceStore(tmp_path, storage_format="auto")._storage_format == "csv"
+
+
+def test_local_price_store_normalizes_tz_aware_ist_and_intraday_index(tmp_path: Path):
+    store = LocalPriceStore(tmp_path, storage_format="csv")
+
+    utc_df = pd.DataFrame(
+        {"adj_close": [100.0], "volume": [1000]},
+        index=pd.DatetimeIndex(["2023-01-01 18:30:00"], tz="UTC"),  # 2023-01-02 00:00 IST
+    )
+    store.upsert("IST.NS", utc_df)
+
+    ist_df = pd.DataFrame(
+        {"adj_close": [102.0], "volume": [1200]},
+        index=pd.DatetimeIndex(["2023-01-03 09:15:00"], tz="Asia/Kolkata"),
+    )
+    store.upsert("IST.NS", ist_df)
+
+    loaded = store.read("IST.NS")
+    assert list(loaded.index) == [pd.Timestamp("2023-01-02"), pd.Timestamp("2023-01-03")]
+    assert loaded.index.tz is None
+
+
+def test_local_price_store_upsert_removes_isolated_spike_before_saving(tmp_path: Path):
+    store = LocalPriceStore(tmp_path, storage_format="csv")
+    dates = pd.date_range("2023-01-01", periods=3, freq="D")
+    df = pd.DataFrame(
+        {"adj_close": [100.0, 500.0, 101.0], "volume": [100, 0, 120]},
+        index=dates,
+    )
+
+    store.upsert("SPIKE_DISK.NS", df)
+
+    raw_on_disk = pd.read_csv(tmp_path / "prices" / "SPIKE_DISK.NS.csv", index_col=0, parse_dates=True)
+    assert list(raw_on_disk["adj_close"]) == [100.0, 101.0]
+
+
+def test_price_validation_all_zero_volume_preserves_3x_drops_10x():
+    from nifty_quant.infrastructure.data.price_validation import remove_isolated_price_spikes
+
+    dates = pd.date_range("2023-01-01", periods=3, freq="D")
+
+    # All-zero volume: 3.5x move must be preserved
+    genuine_3x = pd.DataFrame(
+        {"adj_close": [100.0, 350.0, 101.0], "volume": [0, 0, 0]},
+        index=dates,
+    )
+    assert len(remove_isolated_price_spikes(genuine_3x, "MOVE3X.NS")) == 3
+
+    # All-zero volume: >= 10x reversal must be dropped
+    extreme_15x = pd.DataFrame(
+        {"adj_close": [100.0, 1500.0, 100.0], "volume": [0, 0, 0]},
+        index=dates,
+    )
+    assert list(remove_isolated_price_spikes(extreme_15x, "SPIKE15X.NS")["adj_close"]) == [100.0, 100.0]
+
+    # Volume present: 5x zero-volume spike must still be dropped
+    vol_present = pd.DataFrame(
+        {"adj_close": [100.0, 500.0, 101.0], "volume": [1000, 0, 1200]},
+        index=dates,
+    )
+    assert list(remove_isolated_price_spikes(vol_present, "VOLSPIKE.NS")["adj_close"]) == [100.0, 101.0]
+
+
+def test_detect_large_step_breaks_logs_warning_without_deleting_bars(caplog):
+    import logging
+    from nifty_quant.infrastructure.data.price_validation import detect_large_step_breaks
+
+    dates = pd.date_range("2023-01-01", periods=3, freq="D")
+    df = pd.DataFrame(
+        {"adj_close": [100.0, 59.85, 60.0], "volume": [1000, 2000, 1500]},
+        index=dates,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="nifty_quant.infrastructure.data.price_validation"):
+        breaks = detect_large_step_breaks(df, "DEMERGE.NS")
+
+    assert breaks == [date(2023, 1, 2)]
+    assert len(df) == 3
+    assert "-40.15%" in caplog.text

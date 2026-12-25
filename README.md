@@ -628,11 +628,14 @@ The engine is **strategy-agnostic** — it schedules rebalances, dynamically fil
 ## Updating the NIFTY 50 Universe
 
 ```bash
-cd nifty_ticker
-python ticket_extractor.py
+# Fetch and save a timestamped snapshot under nifty_ticker/nifty_snapshots/
+uv run python nifty_ticker/ticket_extractor.py
+
+# Fetch, save a snapshot, and append any diff to conf/universe/nifty50_timeline.json
+uv run python nifty_ticker/ticket_extractor.py --sync-timeline --effective-date YYYY-MM-DD --reason "Semi-annual index review"
 ```
 
-Outputs a timestamped snapshot to `nifty_ticker/nifty_snapshots/`. Copy the symbols into `conf/universe/nifty50.yaml`. Uses `curl_cffi` to replicate Chrome's TLS fingerprint and bypass NSE bot protection.
+Outputs timestamped UTF-8 CSV and YAML snapshots to `nifty_ticker/nifty_snapshots/` (override with `--output-dir`). When `--sync-timeline` is passed, any constituent additions/removals relative to the active set on `--effective-date` are validated with `DynamicUniverseProvider` and appended atomically to `conf/universe/nifty50_timeline.json`. Uses `curl_cffi` to replicate Chrome's TLS fingerprint and bypass NSE bot protection.
 
 ---
 

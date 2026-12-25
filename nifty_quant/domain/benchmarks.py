@@ -27,6 +27,8 @@ class BenchmarkSeries:
     equity_curve: pd.Series
     metrics: PerformanceMetrics
     weights: pd.DataFrame | None = None
+    missing_days: int = 0
+    warnings: tuple[str, ...] = ()
 
 
 def build_equal_weight_benchmark(
@@ -167,7 +169,21 @@ def load_ticker_benchmark(
         return None
 
     # If the very first eval date precedes the first benchmark print, backfill only the start anchor
-    aligned_prices = aligned_prices.bfill(limit=5).ffill(limit=5)
+    if pd.isna(aligned_prices.iloc[0]):
+        first_valid_pos = int(np.flatnonzero(aligned_prices.notna().to_numpy())[0])
+        if first_valid_pos <= 5:
+            aligned_prices.iloc[:first_valid_pos] = aligned_prices.iloc[first_valid_pos]
+
+    missing_days = int(aligned_prices.isna().sum())
+    bm_warnings: tuple[str, ...] = ()
+    if missing_days > 0:
+        msg = (
+            f"Benchmark '{ticker}' is missing {missing_days} of {len(eval_dates)} "
+            "evaluation day(s) after 5-day holiday fill; missing returns were filled as 0.0%."
+        )
+        logger.warning(msg)
+        bm_warnings = (msg,)
+
     returns = aligned_prices.pct_change(fill_method=None).fillna(0.0)
     equity_curve = (1.0 + returns).cumprod() * float(initial_capital)
 
@@ -186,4 +202,6 @@ def load_ticker_benchmark(
         equity_curve=equity_curve,
         metrics=metrics,
         weights=None,
+        missing_days=missing_days,
+        warnings=bm_warnings,
     )

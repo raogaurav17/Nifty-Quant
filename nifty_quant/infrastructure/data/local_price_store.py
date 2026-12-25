@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from datetime import date
+import importlib.util
 import logging
 from pathlib import Path
-import tempfile
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from nifty_quant.infrastructure.data.price_validation import remove_isolated_price_spikes
 
 logger = logging.getLogger(__name__)
+_IST = ZoneInfo("Asia/Kolkata")
 
 
 class LocalPriceStore:
@@ -32,14 +34,20 @@ class LocalPriceStore:
         if requested in ("parquet", "csv"):
             return requested
 
-        # Auto-detect: check if parquet writing is supported
-        try:
-            test_df = pd.DataFrame({"a": [1]})
-            with tempfile.NamedTemporaryFile(suffix=".parquet") as tmp:
-                test_df.to_parquet(tmp.name)
+        if (
+            importlib.util.find_spec("pyarrow") is not None
+            or importlib.util.find_spec("fastparquet") is not None
+        ):
             return "parquet"
-        except Exception:
-            return "csv"
+        return "csv"
+
+    @staticmethod
+    def _normalize_index(df: pd.DataFrame) -> pd.DatetimeIndex:
+        """Normalize a DataFrame index to naive midnight dates in Asia/Kolkata."""
+        idx = df.index if isinstance(df.index, pd.DatetimeIndex) else pd.to_datetime(df.index)
+        if idx.tz is not None:
+            idx = idx.tz_convert(_IST).tz_localize(None)
+        return idx.normalize()
 
     def _get_file_path(self, symbol: str) -> Path:
         if not symbol or not isinstance(symbol, str):
@@ -83,12 +91,7 @@ class LocalPriceStore:
         if df.empty:
             return df
 
-        if not isinstance(df.index, pd.DatetimeIndex):
-            df.index = pd.to_datetime(df.index)
-
-        # Remove timezone for clean date comparison
-        if df.index.tz is not None:
-            df.index = df.index.tz_localize(None)
+        df.index = self._normalize_index(df)
 
         df = df.sort_index()
         df = remove_isolated_price_spikes(df, symbol)
@@ -114,10 +117,10 @@ class LocalPriceStore:
             return
 
         clean_new = new_df.copy()
-        if not isinstance(clean_new.index, pd.DatetimeIndex):
-            clean_new.index = pd.to_datetime(clean_new.index)
-        if clean_new.index.tz is not None:
-            clean_new.index = clean_new.index.tz_localize(None)
+        clean_new.index = self._normalize_index(clean_new)
+        clean_new = remove_isolated_price_spikes(clean_new, symbol)
+        if clean_new.empty:
+            return
 
         if replace:
             combined = clean_new

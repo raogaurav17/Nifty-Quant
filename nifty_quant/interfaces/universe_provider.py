@@ -29,6 +29,11 @@ class UniverseProvider(ABC):
         """Earliest date for which historical constituent membership is verified."""
         return None
 
+    @property
+    def symbol_aliases(self) -> dict[str, str]:
+        """Mapping of historical constituent symbols to current data-provider tickers."""
+        return {}
+
     @abstractmethod
     def get_constituents(self, as_of: date | pd.Timestamp) -> list[str]:
         """Return the active universe constituent symbols as of a given date.

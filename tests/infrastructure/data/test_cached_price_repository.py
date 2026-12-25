@@ -163,3 +163,115 @@ def test_cached_repo_retries_failed_upstream_response(tmp_path: Path):
     assert cached.get_prices(**query) == {}
 
     assert upstream.get_prices.call_count == 2
+
+
+def test_has_adjustment_mismatch_normalizes_utc_ist_and_intraday_timestamps(tmp_path: Path):
+    cached = CachedPriceRepository(upstream=DummyPriceRepo(), cache_dir=tmp_path)
+
+    existing_df = pd.DataFrame(
+        {"adj_close": [100.0, 102.0], "volume": [1000, 1000]},
+        index=pd.DatetimeIndex(["2023-01-02", "2023-01-03"]),
+    )
+    # 2023-01-01 18:30:00+00:00 == 2023-01-02 00:00:00 IST
+    utc_df = pd.DataFrame(
+        {"adj_close": [50.0, 51.0], "volume": [2000, 2000]},
+        index=pd.DatetimeIndex(
+            ["2023-01-01 18:30:00", "2023-01-02 18:30:00"],
+            tz="UTC",
+        ),
+    )
+    assert cached._has_adjustment_mismatch(existing_df, utc_df) is True
+
+    # Intraday IST timestamps normalize to matching calendar dates
+    ist_df = pd.DataFrame(
+        {"adj_close": [50.0, 51.0], "volume": [2000, 2000]},
+        index=pd.DatetimeIndex(
+            ["2023-01-02 09:15:00", "2023-01-03 09:15:00"],
+            tz="Asia/Kolkata",
+        ),
+    )
+    assert cached._has_adjustment_mismatch(existing_df, ist_df) is True
+
+
+def test_recorded_interval_clamps_recent_and_long_tail_gaps(tmp_path: Path):
+    from nifty_quant.infrastructure.data.date_intervals import DateInterval
+
+    cached = CachedPriceRepository(upstream=DummyPriceRepo(), cache_dir=tmp_path)
+    today = date(2026, 12, 25)
+
+    # Recent window where 2026-12-24 bar is not yet published
+    recent_gap = DateInterval(date(2026, 12, 20), date(2026, 12, 25))
+    recent_df = pd.DataFrame(
+        {"adj_close": [100.0, 101.0]},
+        index=pd.DatetimeIndex(["2026-12-22", "2026-12-23"]),
+    )
+    assert cached._recorded_interval(recent_gap, recent_df, today) == DateInterval(
+        date(2026, 12, 20), date(2026, 12, 23)
+    )
+
+    # Recent window where only anchor before start came back -> None
+    tiny_gap = DateInterval(date(2026, 12, 24), date(2026, 12, 25))
+    assert cached._recorded_interval(tiny_gap, recent_df, today) is None
+
+    # Historical long tail absence / delisting (> 7 days gap from cacheable end)
+    delisted_gap = DateInterval(date(2020, 1, 1), date(2024, 12, 31))
+    delisted_df = pd.DataFrame(
+        {"adj_close": [10.0]},
+        index=pd.DatetimeIndex(["2022-06-30"]),
+    )
+    assert cached._recorded_interval(delisted_gap, delisted_df, today) == DateInterval(
+        date(2020, 1, 1), date(2022, 6, 30)
+    )
+
+    # Historical weekend gap (<= 7 days) stays fully covered
+    weekend_gap = DateInterval(date(2023, 1, 2), date(2023, 1, 8))  # Sun
+    weekend_df = pd.DataFrame(
+        {"adj_close": [100.0]},
+        index=pd.DatetimeIndex(["2023-01-06"]),  # Fri
+    )
+    assert cached._recorded_interval(weekend_gap, weekend_df, today) == weekend_gap
+
+
+def test_phase_2b_logs_warning_when_full_refresh_returns_empty(tmp_path: Path, caplog):
+    import logging
+
+    class RestatementThenEmptyRepo(PriceRepository):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get_prices(self, symbols, start_date, end_date=None):
+            self.calls += 1
+            if self.calls == 1:
+                dates = pd.date_range(start_date, end_date, freq="D")
+                return {s: pd.DataFrame({"adj_close": [100.0] * len(dates), "volume": [1000] * len(dates)}, index=dates) for s in symbols}
+            if self.calls == 2:
+                # Overlapping anchor has 2:1 restatement
+                dates = pd.date_range(start_date, end_date, freq="D")
+                return {s: pd.DataFrame({"adj_close": [50.0] * len(dates), "volume": [2000] * len(dates)}, index=dates) for s in symbols}
+            # Phase 2b full refresh returns empty
+            return {}
+
+    upstream = RestatementThenEmptyRepo()
+    cached = CachedPriceRepository(upstream=upstream, cache_dir=tmp_path)
+    cached.get_prices(["SPLIT.NS"], start_date=date(2023, 1, 1), end_date=date(2023, 1, 5))
+
+    with caplog.at_level(logging.WARNING, logger="nifty_quant.infrastructure.data.cached_price_repository"):
+        res = cached.get_prices(["SPLIT.NS"], start_date=date(2023, 1, 1), end_date=date(2023, 1, 10))
+
+    assert "Full refresh returned empty data for restated symbol SPLIT.NS" in caplog.text
+    # Existing cached data is retained
+    assert float(res["SPLIT.NS"].loc["2023-01-01", "adj_close"]) == 100.0
+
+
+def test_force_refresh_logs_warning_when_upstream_returns_empty(tmp_path: Path, caplog):
+    import logging
+
+    upstream = Mock(spec=PriceRepository)
+    upstream.get_prices.return_value = {}
+    cached = CachedPriceRepository(upstream=upstream, cache_dir=tmp_path, force_refresh=True)
+
+    with caplog.at_level(logging.WARNING, logger="nifty_quant.infrastructure.data.cached_price_repository"):
+        res = cached.get_prices(["EMPTY.NS"], start_date=date(2023, 1, 1), end_date=date(2023, 1, 5))
+
+    assert res == {}
+    assert "Force refresh returned empty data for EMPTY.NS" in caplog.text

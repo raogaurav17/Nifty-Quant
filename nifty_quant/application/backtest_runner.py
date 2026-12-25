@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace as dataclass_replace
 from datetime import date, timedelta
+import inspect
 import logging
 import os
 from pathlib import Path
@@ -234,7 +235,11 @@ def execute_backtest_config(
     if price_repo_override is not None:
         price_repo = price_repo_override
     else:
-        raw_price_repo = YahooPriceRepository()
+        aliases = getattr(universe, "symbol_aliases", None)
+        if aliases and "symbol_aliases" in inspect.signature(YahooPriceRepository.__init__).parameters:
+            raw_price_repo = YahooPriceRepository(symbol_aliases=aliases)
+        else:
+            raw_price_repo = YahooPriceRepository()
         use_cache = bool(data_cfg.get("use_cache", True))
         if use_cache:
             cache_dir = str(data_cfg.get("cache_dir", "data/cache"))
@@ -364,6 +369,8 @@ def execute_backtest_config(
         )
         if loaded_bm is not None:
             primary_benchmark = loaded_bm
+            if loaded_bm.warnings and audit is not None:
+                audit = dataclass_replace(audit, warnings=(*audit.warnings, *loaded_bm.warnings))
         else:
             fallback_msg = (
                 f"Benchmark ticker '{bm_ticker}' returned no data; "

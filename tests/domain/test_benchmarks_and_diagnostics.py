@@ -181,3 +181,126 @@ def test_top_drawdowns_monthly_heatmap_and_full_diagnostics():
     assert diag.attribution.avg_cash_weight == pytest.approx(0.10)
     assert len(diag.rolling_sharpe) > 100
     assert len(diag.rolling_beta) > 100
+
+
+def test_load_ticker_benchmark_reports_missing_days_and_warnings():
+    dates = pd.date_range("2023-01-02", periods=30, freq="B")
+
+    class SafeFakeRepo(FakePriceRepository):
+        def get_prices(self, symbols, start_date, end_date=None):
+            return {s: self.data[s] for s in symbols if s in self.data}
+
+    # Short 2-day holiday mismatch should fill cleanly with 0 missing_days and no warnings
+    short_gap_dates = dates.delete([0, 1, 10])
+    repo_clean = SafeFakeRepo(
+        {"NIFTYBEES.NS": pd.DataFrame({"adj_close": np.linspace(100.0, 110.0, len(short_gap_dates))}, index=short_gap_dates)}
+    )
+    bm_clean = load_ticker_benchmark(
+        price_repo=repo_clean,
+        ticker="NIFTYBEES.NS",
+        start_date=dates[0].date(),
+        end_date=dates[-1].date(),
+        eval_dates=dates,
+        initial_capital=1_000_000.0,
+    )
+    assert bm_clean is not None
+    assert bm_clean.missing_days == 0
+    assert bm_clean.warnings == ()
+
+    # Tail missing 10 days -> ffill(limit=5) leaves 5 NaN days
+    repo_tail = SafeFakeRepo(
+        {"NIFTYBEES.NS": pd.DataFrame({"adj_close": np.linspace(100.0, 110.0, 20)}, index=dates[:20])}
+    )
+    bm_tail = load_ticker_benchmark(
+        price_repo=repo_tail,
+        ticker="NIFTYBEES.NS",
+        start_date=dates[0].date(),
+        end_date=dates[-1].date(),
+        eval_dates=dates,
+        initial_capital=1_000_000.0,
+    )
+    assert bm_tail is not None
+    assert bm_tail.missing_days == 5
+    assert len(bm_tail.warnings) == 1
+    assert "missing 5 of 30" in bm_tail.warnings[0]
+
+    # Interior 10-day gap -> ffill(limit=5) leaves 5 NaN days
+    mid_dates = dates.delete(list(range(10, 20)))
+    repo_mid = SafeFakeRepo(
+        {"NIFTYBEES.NS": pd.DataFrame({"adj_close": np.linspace(100.0, 110.0, len(mid_dates))}, index=mid_dates)}
+    )
+    bm_mid = load_ticker_benchmark(
+        price_repo=repo_mid,
+        ticker="NIFTYBEES.NS",
+        start_date=dates[0].date(),
+        end_date=dates[-1].date(),
+        eval_dates=dates,
+        initial_capital=1_000_000.0,
+    )
+    assert bm_mid is not None
+    assert bm_mid.missing_days == 5
+    assert len(bm_mid.warnings) == 1
+
+
+def test_execute_backtest_config_propagates_benchmark_warnings_and_aliases(monkeypatch):
+    from nifty_quant.application import backtest_runner
+
+    dates = pd.date_range("2023-01-02", periods=30, freq="B")
+    df_a = pd.DataFrame({"adj_close": np.linspace(100.0, 120.0, 30)}, index=dates)
+    df_b = pd.DataFrame({"adj_close": np.linspace(100.0, 115.0, 30)}, index=dates)
+    # Benchmark ends 10 days early so missing_days == 5
+    df_bm = pd.DataFrame({"adj_close": np.linspace(100.0, 110.0, 20)}, index=dates[:20])
+
+    data_map = {"AAA": df_a, "BBB": df_b, "NIFTYBEES.NS": df_bm}
+    captured_aliases: list[dict[str, str] | None] = []
+
+    class StubYahooRepo(FakePriceRepository):
+        def __init__(self, symbol_aliases=None):
+            captured_aliases.append(symbol_aliases)
+            super().__init__(data_map)
+
+        def get_prices(self, symbols, start_date, end_date=None):
+            return {s: self.data[s] for s in symbols if s in self.data}
+
+    class StubUniverse(DynamicUniverseProvider):
+        @property
+        def symbol_aliases(self):
+            return {"OLD.NS": "NEW.NS"}
+
+    monkeypatch.setattr(backtest_runner, "YahooPriceRepository", StubYahooRepo)
+    monkeypatch.setattr(
+        backtest_runner,
+        "build_universe",
+        lambda _cfg: StubUniverse(
+            {
+                "name": "stub",
+                "baseline_date": "2023-01-01",
+                "baseline_constituents": ["AAA", "BBB"],
+                "reconstitutions": [],
+            }
+        ),
+    )
+
+    cfg = {
+        "data": {"provider": "yahoo", "use_cache": False},
+        "universe": {},
+        "strategy": {"name": "low_vol", "lookback_days": 5, "top_k": 2},
+        "portfolio": {},
+        "execution": {"brokerage_cost": 0.0, "slippage": 0.0},
+        "backtest": {
+            "start_date": "2023-01-02",
+            "end_date": "2023-02-10",
+            "initial_capital": 100_000.0,
+            "rebalance_every": 10,
+        },
+        "benchmark": {
+            "name": "niftybees",
+            "ticker": "NIFTYBEES.NS",
+            "label": "NIFTYBEES",
+        },
+    }
+
+    snapshot = backtest_runner.execute_backtest_config(cfg)
+    assert captured_aliases == [{"OLD.NS": "NEW.NS"}]
+    assert snapshot.data_audit is not None
+    assert any("NIFTYBEES.NS" in w and "missing" in w for w in snapshot.data_audit.warnings)

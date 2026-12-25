@@ -1,6 +1,10 @@
 {
   "name": "nifty50",
   "baseline_date": "2026-03-15",
+  "symbol_aliases": {
+    "LTIM.NS": "LTM.NS",
+    "IBULHSGFIN.NS": "SAMMAANCAP.NS"
+  },
   "baseline_constituents": [
     "LT.NS",
     "HDFCBANK.NS",
@@ -55,13 +59,19 @@
   ],
   "reconstitutions": [
     {
+      "effective_date": "2026-09-30",
+      "added": ["BSE.NS"],
+      "removed": ["WIPRO.NS"],
+      "reason": "Semi-annual index review"
+    },
+    {
       "effective_date": "2025-09-30",
       "added": ["INDIGO.NS", "MAXHEALTH.NS"],
       "removed": ["HEROMOTOCO.NS", "INDUSINDBK.NS"],
       "reason": "Semi-annual index review"
     },
     {
-      "effective_date": "2025-03-31",
+      "effective_date": "2025-03-28",
       "added": ["ETERNAL.NS", "JIOFIN.NS"],
       "removed": ["BPCL.NS", "BRITANNIA.NS"],
       "reason": "Semi-annual index review"
@@ -115,7 +125,7 @@
       "reason": "Ad-hoc corporate action: proposed delisting of Vedanta"
     },
     {
-      "effective_date": "2020-03-27",
+      "effective_date": "2020-03-19",
       "added": ["SHREECEM.NS"],
       "removed": ["YESBANK.NS"],
       "reason": "Ad-hoc replacement: Yes Bank restructuring"

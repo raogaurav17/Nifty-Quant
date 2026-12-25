@@ -296,3 +296,162 @@ def test_get_prices_advances_end_date_for_inclusive_yahoo_range_and_preserves_oh
     assert list(df.columns) == ["adj_close", "volume", "open", "high", "low", "close"]
     assert float(df.iloc[0]["open"]) == 99.0
     assert float(df.iloc[1]["close"]) == 102.0
+
+
+def test_symbol_aliases_remap_and_deduplicate_query_tickers(monkeypatch):
+    dates = pd.date_range("2024-01-01", periods=2, freq="D")
+    raw = pd.DataFrame(
+        {
+            ("LTM.NS", "Adj Close"): [5000.0, 5010.0],
+            ("LTM.NS", "Volume"): [1000, 1100],
+            ("SAMMAANCAP.NS", "Adj Close"): [150.0, 152.0],
+            ("SAMMAANCAP.NS", "Volume"): [2000, 2100],
+        },
+        index=dates,
+    )
+
+    calls: list[list[str]] = []
+
+    def fake_download(**kwargs):
+        calls.append(list(kwargs["tickers"]))
+        return raw
+
+    monkeypatch.setattr(
+        "nifty_quant.infrastructure.data.yahoo_price_repository.yf.download",
+        fake_download,
+    )
+
+    repo = YahooPriceRepository()
+    result = repo.get_prices(
+        symbols=["LTIM.NS", "LTM.NS", "IBULHSGFIN.NS"],
+        start_date=date(2024, 1, 1),
+        end_date=date(2024, 1, 2),
+    )
+
+    assert calls == [["LTM.NS", "SAMMAANCAP.NS"]]
+    assert set(result.keys()) == {"LTIM.NS", "LTM.NS", "IBULHSGFIN.NS"}
+    assert float(result["LTIM.NS"].iloc[0]["adj_close"]) == 5000.0
+    assert float(result["LTM.NS"].iloc[0]["adj_close"]) == 5000.0
+    assert float(result["IBULHSGFIN.NS"].iloc[1]["adj_close"]) == 152.0
+    # Returned frames must be independent copies
+    result["LTIM.NS"].iloc[0, 0] = -1.0
+    assert float(result["LTM.NS"].iloc[0]["adj_close"]) == 5000.0
+
+    # Passing empty dict disables default aliases
+    no_alias_repo = YahooPriceRepository(symbol_aliases={})
+    assert no_alias_repo.symbol_aliases == {}
+
+
+def test_get_prices_handles_date_max_without_overflow(monkeypatch):
+    called = {}
+
+    def fake_download(**kwargs):
+        called.update(kwargs)
+        return pd.DataFrame()
+
+    monkeypatch.setattr(
+        "nifty_quant.infrastructure.data.yahoo_price_repository.yf.download",
+        fake_download,
+    )
+
+    result = YahooPriceRepository().get_prices(
+        symbols=["MAX.NS"],
+        start_date=date(2024, 1, 1),
+        end_date=date.max,
+    )
+
+    assert result == {}
+    assert called["end"] is None
+
+
+def test_download_captures_and_logs_yfinance_error_on_empty_response(monkeypatch, caplog):
+    import logging
+
+    calls = 0
+
+    def fake_download(**_kwargs):
+        nonlocal calls
+        calls += 1
+        logging.getLogger("yfinance").error("HTTP Error 404: Quote not found for DEAD.NS")
+        return pd.DataFrame()
+
+    monkeypatch.setattr(
+        "nifty_quant.infrastructure.data.yahoo_price_repository.yf.download",
+        fake_download,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="nifty_quant.infrastructure.data.yahoo_price_repository"):
+        result = YahooPriceRepository()._download_with_retry(
+            symbols=["DEAD.NS"],
+            start_date=date(2024, 1, 1),
+            end_date=date(2024, 1, 10),
+        )
+
+    assert result.empty
+    assert calls == 1
+    assert "HTTP Error 404: Quote not found for DEAD.NS" in caplog.text
+
+
+def test_build_symbol_frame_falls_back_to_close_when_adj_close_all_null(monkeypatch):
+    dates = pd.date_range("2024-01-01", periods=2, freq="D")
+    raw = pd.DataFrame(
+        {
+            "Adj Close": [float("nan"), None],
+            "Close": [250.0, 255.0],
+            "Volume": [1000, 1200],
+        },
+        index=dates,
+    )
+
+    monkeypatch.setattr(
+        "nifty_quant.infrastructure.data.yahoo_price_repository.yf.download",
+        lambda **_kwargs: raw,
+    )
+
+    result = YahooPriceRepository().get_prices(
+        symbols=["NULLADJ.NS"],
+        start_date=date(2024, 1, 1),
+        end_date=date(2024, 1, 2),
+    )
+
+    assert list(result["NULLADJ.NS"]["adj_close"]) == [250.0, 255.0]
+
+
+def test_extract_symbol_data_handles_reversed_multiindex():
+    dates = pd.date_range("2024-01-01", periods=2, freq="D")
+    raw = pd.DataFrame(
+        {
+            ("Adj Close", "AAA.NS"): [100.0, 101.0],
+            ("Volume", "AAA.NS"): [1000, 1100],
+            ("Adj Close", "BBB.NS"): [200.0, 202.0],
+            ("Volume", "BBB.NS"): [2000, 2200],
+        },
+        index=dates,
+    )
+
+    repo = YahooPriceRepository()
+    result = repo._extract_symbol_data(raw=raw, symbols=["AAA.NS", "BBB.NS"])
+
+    assert set(result.keys()) == {"AAA.NS", "BBB.NS"}
+    assert list(result["AAA.NS"]["adj_close"]) == [100.0, 101.0]
+    assert list(result["BBB.NS"]["adj_close"]) == [200.0, 202.0]
+
+
+def test_extract_symbol_data_rejects_single_level_for_multiple_symbols(caplog):
+    import logging
+
+    dates = pd.date_range("2024-01-01", periods=2, freq="D")
+    raw = pd.DataFrame(
+        {
+            "Adj Close": [100.0, 101.0],
+            "Volume": [1000, 1100],
+        },
+        index=dates,
+    )
+
+    repo = YahooPriceRepository()
+    with caplog.at_level(logging.WARNING, logger="nifty_quant.infrastructure.data.yahoo_price_repository"):
+        result = repo._extract_symbol_data(raw=raw, symbols=["AAA.NS", "BBB.NS"])
+
+    assert result == {}
+    assert "single-level columns" in caplog.text

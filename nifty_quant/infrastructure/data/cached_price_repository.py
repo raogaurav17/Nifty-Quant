@@ -6,6 +6,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 import logging
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -15,6 +16,15 @@ from nifty_quant.infrastructure.data.local_price_store import LocalPriceStore
 from nifty_quant.interfaces.price_repository import PriceRepository
 
 logger = logging.getLogger(__name__)
+_IST = ZoneInfo("Asia/Kolkata")
+
+
+def _normalize_index(df: pd.DataFrame) -> pd.DatetimeIndex:
+    """Normalize a DataFrame index to naive midnight dates in Asia/Kolkata."""
+    idx = df.index if isinstance(df.index, pd.DatetimeIndex) else pd.to_datetime(df.index)
+    if idx.tz is not None:
+        idx = idx.tz_convert(_IST).tz_localize(None)
+    return idx.normalize()
 
 
 class CachedPriceRepository(PriceRepository):
@@ -87,17 +97,19 @@ class CachedPriceRepository(PriceRepository):
         ):
             return False
 
-        new_clean = new_df.copy()
-        if not isinstance(new_clean.index, pd.DatetimeIndex):
-            new_clean.index = pd.to_datetime(new_clean.index)
-        if new_clean.index.tz is not None:
-            new_clean.index = new_clean.index.tz_localize(None)
+        existing_clean = existing_df.copy()
+        existing_clean.index = _normalize_index(existing_clean)
+        existing_clean = existing_clean[~existing_clean.index.duplicated(keep="last")]
 
-        overlap = existing_df.index.intersection(new_clean.index)
+        new_clean = new_df.copy()
+        new_clean.index = _normalize_index(new_clean)
+        new_clean = new_clean[~new_clean.index.duplicated(keep="last")]
+
+        overlap = existing_clean.index.intersection(new_clean.index)
         if overlap.empty:
             return False
 
-        old_vals = pd.to_numeric(existing_df.loc[overlap, "adj_close"], errors="coerce")
+        old_vals = pd.to_numeric(existing_clean.loc[overlap, "adj_close"], errors="coerce")
         new_vals = pd.to_numeric(new_clean.loc[overlap, "adj_close"], errors="coerce")
         valid = old_vals.gt(0) & new_vals.gt(0)
         if not valid.any():
@@ -113,6 +125,28 @@ class CachedPriceRepository(PriceRepository):
         if gap.start > yesterday:
             return None
         return DateInterval(gap.start, min(gap.end, yesterday))
+
+    def _recorded_interval(
+        self,
+        orig_gap: DateInterval,
+        new_df: pd.DataFrame,
+        today: date,
+    ) -> DateInterval | None:
+        """Determine the date interval to record as cached based on received bars."""
+        cacheable = self._cacheable_interval(orig_gap, today)
+        if cacheable is None or new_df.empty:
+            return None
+
+        bar_max = _normalize_index(new_df).max().date()
+        end = cacheable.end
+        if orig_gap.end >= today - timedelta(days=5):
+            end = min(cacheable.end, bar_max)
+        elif (cacheable.end - bar_max) > timedelta(days=7):
+            end = bar_max
+
+        if cacheable.start > end:
+            return None
+        return DateInterval(cacheable.start, end)
 
     def get_prices(
         self,
@@ -192,6 +226,13 @@ class CachedPriceRepository(PriceRepository):
                 if symbol in symbols_needing_full_refresh:
                     continue
                 if symbol not in fetched_data or fetched_data[symbol].empty:
+                    if self.force_refresh:
+                        logger.warning(
+                            "Force refresh returned empty data for %s in range [%s, %s].",
+                            symbol,
+                            fetch_iv.start,
+                            fetch_iv.end,
+                        )
                     continue
 
                 new_df = fetched_data[symbol]
@@ -218,7 +259,7 @@ class CachedPriceRepository(PriceRepository):
 
                 self.store.upsert(symbol, new_df, replace=self.force_refresh)
                 existing_by_symbol[symbol] = self.store.read(symbol)
-                cacheable = self._cacheable_interval(orig_gap, today)
+                cacheable = self._recorded_interval(orig_gap, new_df, today)
                 if cacheable is not None:
                     if self.force_refresh:
                         self.registry.replace_intervals(symbol, [cacheable])
@@ -252,12 +293,20 @@ class CachedPriceRepository(PriceRepository):
                 for sym in refresh_syms:
                     if sym in refreshed and not refreshed[sym].empty:
                         self.store.upsert(sym, refreshed[sym], replace=True)
-                        cacheable = self._cacheable_interval(full_span, today)
+                        cacheable = self._recorded_interval(full_span, refreshed[sym], today)
                         if cacheable is not None:
                             self.registry.replace_intervals(sym, [cacheable])
                         else:
                             self.registry.clear_symbol(sym)
                         registry_modified = True
+                    else:
+                        logger.warning(
+                            "Full refresh returned empty data for restated symbol %s in range [%s, %s]; "
+                            "retaining existing cached data.",
+                            sym,
+                            full_span.start,
+                            full_span.end,
+                        )
 
         if registry_modified:
             self.registry.save()

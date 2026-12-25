@@ -5,8 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 import json
+import logging
 from pathlib import Path
 from typing import Sequence
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -155,7 +158,12 @@ class IntervalRegistry:
                 symbol: [DateInterval.from_dict(iv) for iv in interval_list]
                 for symbol, interval_list in data.items()
             }
-        except (json.JSONDecodeError, KeyError, ValueError):
+        except (json.JSONDecodeError, KeyError, ValueError, TypeError, AttributeError) as exc:
+            logger.warning(
+                "Failed to load interval registry from %s (%s); resetting to empty registry.",
+                self.registry_file,
+                exc,
+            )
             self._symbol_intervals = {}
 
     def save(self) -> None:

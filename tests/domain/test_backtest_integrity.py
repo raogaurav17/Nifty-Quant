@@ -302,3 +302,104 @@ def test_load_config_is_thread_safe():
         results = list(pool.map(_load, range(18)))
 
     assert results == [["low_vol", "momentum_12_1", "arima"][i % 3] for i in range(18)]
+
+
+def test_next_open_reconstitution_exit_happens_on_exact_effective_date():
+    dates = pd.date_range("2023-01-02", periods=6, freq="B")
+    ohlc = {
+        sym: pd.DataFrame(
+            {
+                "open": [100.0, 100.0, 100.0, 100.0, 100.0, 100.0],
+                "high": [100.0] * 6,
+                "low": [100.0] * 6,
+                "close": [100.0] * 6,
+                "adj_close": [100.0] * 6,
+                "volume": [1000] * 6,
+            },
+            index=dates,
+        )
+        for sym in ("AAA", "BBB", "CCC")
+    }
+    universe = DynamicUniverseProvider(
+        {
+            "name": "next_open_reconst",
+            "baseline_date": "2023-01-10",
+            "baseline_constituents": ["AAA", "CCC"],
+            "reconstitutions": [
+                {"effective_date": "2023-01-05", "added": ["CCC"], "removed": ["BBB"]}
+            ],
+        }
+    )
+
+    strat = FixedTargetStrategy(history_required=0)
+    result = BacktestEngine(
+        price_repo=FakePriceRepository(ohlc),
+        execution_model=ZeroCostExecutionModel(),
+        strategy=strat,
+        rebalance_every=21,
+        execution_timing="next_open",
+        rebalance_on_reconstitution=True,
+    ).run(
+        symbols=universe,
+        start_date=dates[0].date(),
+        end_date=dates[-1].date(),
+        initial_capital=10_000.0,
+    )
+
+    # On Jan 4 (dates[2]): AAA & BBB held; on exact reconstitution date Jan 5 (dates[3]): BBB exited & CCC entered
+    assert result.weights[dates[2]]["BBB"] > 0.0
+    assert result.weights[dates[2]]["CCC"] == pytest.approx(0.0)
+    assert result.weights[dates[3]]["BBB"] == pytest.approx(0.0)
+    assert result.weights[dates[3]]["CCC"] > 0.0
+    # Signal dates must strictly precede execution dates (zero price lookahead: Jan 5 uses Jan 4 close)
+    assert dates[2] in strat.seen_as_of_dates
+    assert dates[3] not in strat.seen_as_of_dates
+
+
+def test_data_audit_warns_front_truncation_warmup_cash_and_partial_coverage():
+    dates = pd.date_range("2023-01-02", periods=30, freq="B")
+    df_a = pd.DataFrame({"adj_close": np.linspace(100.0, 130.0, 30)}, index=dates)
+    # BBB only covers first 10 of 30 days -> >10% missing active eval days
+    df_b = pd.DataFrame({"adj_close": np.linspace(100.0, 110.0, 10)}, index=dates[:10])
+
+    result = BacktestEngine(
+        price_repo=FakePriceRepository({"AAA": df_a, "BBB": df_b}),
+        execution_model=ZeroCostExecutionModel(),
+        strategy=FixedTargetStrategy(history_required=5),
+        rebalance_every=21,
+    ).run(
+        symbols=_two_stock_universe(),
+        start_date=date(2022, 12, 1),  # front-truncated relative to Jan 3 first eval date
+        end_date=dates[-1].date(),
+        initial_capital=10_000.0,
+        eval_start_date=date(2022, 12, 1),
+    )
+
+    audit = result.data_audit
+    assert audit is not None
+    joined = " | ".join(audit.warnings)
+    assert "front-truncated" in joined
+    assert "100% cash" in joined
+    assert "partial price coverage" in joined
+    assert "BBB" in joined
+
+
+def test_data_audit_warns_on_insufficient_history_ew_fallback():
+    dates = pd.date_range("2023-01-02", periods=10, freq="B")
+    df_a = pd.DataFrame({"adj_close": np.linspace(100.0, 110.0, 10)}, index=dates)
+    df_b = pd.DataFrame({"adj_close": np.linspace(100.0, 105.0, 10)}, index=dates)
+
+    result = BacktestEngine(
+        price_repo=FakePriceRepository({"AAA": df_a, "BBB": df_b}),
+        execution_model=ZeroCostExecutionModel(),
+        strategy=FixedTargetStrategy(history_required=100),
+        rebalance_every=21,
+    ).run(
+        symbols=_two_stock_universe(),
+        start_date=dates[0].date(),
+        end_date=dates[-1].date(),
+        initial_capital=10_000.0,
+    )
+
+    assert result.data_audit is not None
+    assert any("equal-weight" in w for w in result.data_audit.warnings)
