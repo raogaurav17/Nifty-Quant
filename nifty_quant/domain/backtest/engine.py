@@ -195,7 +195,14 @@ class BacktestEngine:
         if progress_callback:
             progress_callback(0.45, "Simulating strategy rebalances and portfolio drift...")
 
-        equity_curve, net_returns, weights_df, turnover_series = self._simulate_portfolio(
+        (
+            equity_curve,
+            net_returns,
+            gross_returns,
+            weights_df,
+            turnover_series,
+            signal_panel,
+        ) = self._simulate_portfolio(
             prices=prices,
             adj_opens=adj_opens,
             daily_returns=daily_returns,
@@ -245,6 +252,7 @@ class BacktestEngine:
         )
 
         trades = turnover_series.to_frame(name="turnover")
+        prices_eval = prices.loc[eval_dates].copy()
         return BacktestResult(
             equity_curve=equity_curve,
             returns=net_returns,
@@ -252,6 +260,9 @@ class BacktestEngine:
             trades=trades,
             forecasts=latest_forecasts,
             data_audit=data_audit,
+            signal_panel=signal_panel,
+            gross_returns=gross_returns,
+            prices_eval=prices_eval,
         )
 
     def _compute_target_for_date(
@@ -261,7 +272,8 @@ class BacktestEngine:
         universe: UniverseProvider,
         sig_dt: pd.Timestamp,
         columns: pd.Index,
-    ) -> np.ndarray:
+        prev_weights: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, dict[str, float]]:
         """Invoke strategy strictly point-in-time on active eligible constituents."""
         active_symbols = universe.get_constituents(sig_dt)
         eligible_symbols = [
@@ -273,18 +285,24 @@ class BacktestEngine:
                 "No eligible constituents with valid prices on %s; holding 100%% cash.",
                 sig_dt.date() if hasattr(sig_dt, "date") else sig_dt,
             )
-            return np.zeros(len(columns), dtype=float)
+            return np.zeros(len(columns), dtype=float), {}
 
         prices_sub = prices.loc[:sig_dt, eligible_symbols]
         returns_sub = daily_returns.loc[:sig_dt, eligible_symbols]
+        prev_series = (
+            pd.Series(prev_weights, index=columns, dtype=float)
+            if prev_weights is not None
+            else None
+        )
 
-        w = self.strategy.select_and_weight(
+        w, scores = self.strategy.select_and_weight_with_signals(
             prices=prices_sub,
             daily_returns=returns_sub,
             as_of=sig_dt,
+            prev_weights=prev_series,
         )
         aligned = w.reindex(columns, fill_value=0.0).fillna(0.0).clip(lower=0.0)
-        return aligned.to_numpy(dtype=float)
+        return aligned.to_numpy(dtype=float), scores
 
     def _simulate_portfolio(
         self,
@@ -296,7 +314,7 @@ class BacktestEngine:
         initial_capital: float,
         effective_timing: str,
         progress_callback: Callable[[float, str], None] | None = None,
-    ) -> tuple[pd.Series, pd.Series, pd.DataFrame, pd.Series]:
+    ) -> tuple[pd.Series, pd.Series, pd.Series, pd.DataFrame, pd.Series, pd.DataFrame]:
         """Run day-by-day share-drifting portfolio simulation with realistic turnover and costs."""
         columns = prices.columns
         n_assets = len(columns)
@@ -306,7 +324,6 @@ class BacktestEngine:
 
         col_to_idx = {col: idx for idx, col in enumerate(columns)}
 
-        # Pre-check whether ANY date in eval_dates satisfies min_history_days
         def _signal_date_for(dt: pd.Timestamp) -> tuple[pd.Timestamp | None, int]:
             p_loc = int(price_index.get_loc(dt))
             if effective_timing == "next_open":
@@ -319,14 +336,15 @@ class BacktestEngine:
             _signal_date_for(dt)[1] >= min_history for dt in eval_dates
         )
 
-        # Precompute total expected scheduled rebalances for smooth progress reporting
         estimated_rebalances = max(1, (n_days + self.rebalance_every - 1) // self.rebalance_every)
         rebalances_done = 0
 
         equity_vals = np.empty(n_days, dtype=float)
         net_ret_vals = np.empty(n_days, dtype=float)
+        gross_ret_vals = np.empty(n_days, dtype=float)
         turnover_vals = np.zeros(n_days, dtype=float)
         weights_mat = np.zeros((n_days, n_assets), dtype=float)
+        signal_panel_rows: dict[pd.Timestamp, dict[str, float]] = {}
 
         equity = float(initial_capital)
         current_weights = np.zeros(n_assets, dtype=float)
@@ -335,7 +353,6 @@ class BacktestEngine:
         for i, dt in enumerate(eval_dates):
             sig_dt, sig_loc = _signal_date_for(dt)
 
-            # Determine whether today triggers a scheduled rebalance or reconstitution exit
             scheduled_rebalance = False
             reconstitution_exit = False
 
@@ -346,8 +363,6 @@ class BacktestEngine:
                     elif (i - last_scheduled_idx) >= self.rebalance_every:
                         scheduled_rebalance = True
             else:
-                # Short-window fallback (e.g. unit tests with fewer bars than min_history_days):
-                # enter equal weight across active constituents on day 0 and keep drift + exit checks.
                 if i == 0:
                     scheduled_rebalance = True
 
@@ -364,38 +379,47 @@ class BacktestEngine:
                         reconstitution_exit = True
                         break
 
-            # Resolve target weights if rebalancing
-            target_w: np.ndarray | None = None
-            if scheduled_rebalance or reconstitution_exit:
+            def _resolve_target(pre_trade_weights: np.ndarray) -> np.ndarray | None:
+                nonlocal last_scheduled_idx, rebalances_done
+                if not (scheduled_rebalance or reconstitution_exit):
+                    return None
+
+                computed: np.ndarray | None = None
                 if has_any_valid_signal_date and sig_dt is not None and sig_loc >= min_history:
-                    target_w = self._compute_target_for_date(
+                    computed, scores = self._compute_target_for_date(
                         prices=prices,
                         daily_returns=daily_returns,
                         universe=universe,
                         sig_dt=sig_dt,
                         columns=columns,
+                        prev_weights=pre_trade_weights,
                     )
                     if scheduled_rebalance:
                         last_scheduled_idx = i
+                        if scores:
+                            signal_panel_rows[sig_dt] = {
+                                k: float(v) for k, v in scores.items() if np.isfinite(v)
+                            }
                 elif not has_any_valid_signal_date:
                     ref_dt = sig_dt if sig_dt is not None else dt
                     active_syms = [
                         s for s in universe.get_constituents(ref_dt)
                         if s in prices.columns and pd.notna(prices.loc[ref_dt, s])
                     ]
-                    target_w = np.zeros(n_assets, dtype=float)
+                    computed = np.zeros(n_assets, dtype=float)
                     if active_syms:
                         eq_w = 1.0 / len(active_syms)
                         for sym in active_syms:
-                            target_w[col_to_idx[sym]] = eq_w
+                            computed[col_to_idx[sym]] = eq_w
                     if scheduled_rebalance:
                         last_scheduled_idx = i
 
-                if target_w is not None and progress_callback:
+                if computed is not None and progress_callback:
                     rebalances_done += 1
                     pct = 0.45 + 0.35 * min(rebalances_done / max(estimated_rebalances, rebalances_done), 1.0)
                     date_str = dt.strftime("%Y-%m-%d") if hasattr(dt, "strftime") else str(dt)
                     progress_callback(pct, f"Rebalancing strategy ({rebalances_done}) - {date_str}")
+                return computed
 
             raw_ret = daily_returns.loc[dt].reindex(columns).to_numpy(dtype=float)
             delisted_held_mask = (current_weights > 1e-12) & (~np.isfinite(raw_ret))
@@ -429,7 +453,8 @@ class BacktestEngine:
                 else:
                     open_weights = np.zeros(n_assets, dtype=float)
 
-                # 2. Execute rebalance (or forced delisting liquidation) at open[t]
+                # 2. Resolve target weights using actual open-drifted weights
+                target_w = _resolve_target(open_weights)
                 if target_w is None and np.any(delisted_held_mask):
                     target_w = open_weights.copy()
                     target_w[delisted_held_mask] = 0.0
@@ -451,6 +476,7 @@ class BacktestEngine:
 
                 # 3. Intraday return on new weights (open[t] -> close[t])
                 intra_ret = float(np.dot(active_weights, r_intraday))
+                day_gross_ret = (1.0 + ov_ret) * (1.0 + intra_ret) - 1.0
                 post_equity = post_trade_equity * (1.0 + intra_ret)
                 if (1.0 + intra_ret) > 0.0:
                     end_weights = active_weights * (1.0 + r_intraday) / (1.0 + intra_ret)
@@ -459,14 +485,15 @@ class BacktestEngine:
             else:
                 # Standard close-of-day execution:
                 # 1. Mark-to-market prior weights on day t's return
-                gross_ret = float(np.dot(current_weights, clean_ret))
-                pre_equity = equity * (1.0 + gross_ret)
-                if (1.0 + gross_ret) > 0.0:
-                    drifted_weights = current_weights * (1.0 + clean_ret) / (1.0 + gross_ret)
+                day_gross_ret = float(np.dot(current_weights, clean_ret))
+                pre_equity = equity * (1.0 + day_gross_ret)
+                if (1.0 + day_gross_ret) > 0.0:
+                    drifted_weights = current_weights * (1.0 + clean_ret) / (1.0 + day_gross_ret)
                 else:
                     drifted_weights = np.zeros(n_assets, dtype=float)
 
-                # 2. Execute rebalance (or forced delisting liquidation) at close[t]
+                # 2. Resolve target weights using actual close-drifted weights
+                target_w = _resolve_target(drifted_weights)
                 if target_w is None and np.any(delisted_held_mask):
                     target_w = drifted_weights.copy()
                     target_w[delisted_held_mask] = 0.0
@@ -492,15 +519,24 @@ class BacktestEngine:
 
             equity_vals[i] = equity
             net_ret_vals[i] = net_ret
+            gross_ret_vals[i] = day_gross_ret
             turnover_vals[i] = day_turnover
             weights_mat[i, :] = current_weights
 
         equity_curve = pd.Series(equity_vals, index=eval_dates, dtype=float)
         net_returns = pd.Series(net_ret_vals, index=eval_dates, dtype=float)
+        gross_returns = pd.Series(gross_ret_vals, index=eval_dates, dtype=float)
         turnover_series = pd.Series(turnover_vals, index=eval_dates, dtype=float)
         weights_df = pd.DataFrame(weights_mat, index=eval_dates, columns=columns)
+        signal_panel = (
+            pd.DataFrame.from_dict(signal_panel_rows, orient="index")
+            .sort_index()
+            .reindex(columns=columns)
+            if signal_panel_rows
+            else pd.DataFrame(columns=columns)
+        )
 
-        return equity_curve, net_returns, weights_df, turnover_series
+        return equity_curve, net_returns, gross_returns, weights_df, turnover_series, signal_panel
 
     def _align_market_data(
         self,

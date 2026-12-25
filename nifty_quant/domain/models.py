@@ -36,3 +36,6 @@ class BacktestResult:
     trades: pd.DataFrame
     forecasts: dict[str, float] = field(default_factory=dict)
     data_audit: DataAudit | None = None
+    signal_panel: pd.DataFrame = field(default_factory=pd.DataFrame)
+    gross_returns: pd.Series = field(default_factory=lambda: pd.Series(dtype=float))
+    prices_eval: pd.DataFrame = field(default_factory=pd.DataFrame)
