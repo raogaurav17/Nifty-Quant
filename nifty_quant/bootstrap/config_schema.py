@@ -45,13 +45,27 @@ class StrategyConfig:
 
 @dataclass(frozen=True)
 class PortfolioConfig:
-    """Configuration for portfolio weighting and risk targeting."""
+    """Configuration for portfolio construction, turnover controls, and risk targeting."""
 
-    method: str
-    vol_lookback_days: int
-    max_weight: float
-    cash_buffer: float
-    target_annual_vol: float
+    method: str = "inverse_vol"
+    top_k: int = 10
+    buffer_k: int | None = None
+    min_trade_delta: float = 0.0
+    vol_lookback_days: int = 60
+    max_weight: float = 0.20
+    cash_buffer: float = 0.05
+    target_annual_vol: float = 0.10
+    cov_estimator: str = "ledoit_wolf"
+    temperature: float | None = None
+
+
+@dataclass(frozen=True)
+class BenchmarkConfig:
+    """Configuration for benchmark selection."""
+
+    name: str = "niftybees"
+    ticker: str | None = "NIFTYBEES.NS"
+    label: str = "NIFTY 50 TRI Proxy (NIFTYBEES)"
 
 
 @dataclass(frozen=True)

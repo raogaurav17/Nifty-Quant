@@ -103,6 +103,7 @@ class ARIMAStrategy(Strategy):
 
     signal_label: str = "AR FORECAST"
     rank_note: str = "Ranked by AR return forecast -- the actual selection signal."
+    require_positive_signal: bool = True
 
     def __init__(
         self,
@@ -157,29 +158,45 @@ class ARIMAStrategy(Strategy):
             return self._ols_forecasts(log_returns)
         return self._mle_forecasts(log_returns)
 
-    def select_and_weight(
+    def select_and_weight_with_signals(
         self,
         prices: pd.DataFrame,
         daily_returns: pd.DataFrame,
         as_of: pd.Timestamp,
-    ) -> pd.Series:
-        """Select symbols with positive forecasts and compute inverse-volatility weights."""
+        prev_weights: pd.Series | None = None,
+    ) -> tuple[pd.Series, dict[str, float]]:
+        del prev_weights
         forecasts = self.compute_signals(
             prices=prices,
             daily_returns=daily_returns,
             as_of=as_of,
         )
         selected = self._select_symbols(forecasts)
-
         if not selected:
-            return pd.Series(0.0, index=prices.columns)
+            return pd.Series(0.0, index=prices.columns), forecasts
 
         weights = self._inverse_vol_weights(
             daily_returns=daily_returns,
             symbols=selected,
             as_of=as_of,
         )
-        return weights.reindex(prices.columns, fill_value=0.0)
+        return weights.reindex(prices.columns, fill_value=0.0), forecasts
+
+    def select_and_weight(
+        self,
+        prices: pd.DataFrame,
+        daily_returns: pd.DataFrame,
+        as_of: pd.Timestamp,
+        prev_weights: pd.Series | None = None,
+    ) -> pd.Series:
+        """Select symbols with positive forecasts and compute inverse-volatility weights."""
+        weights, _ = self.select_and_weight_with_signals(
+            prices=prices,
+            daily_returns=daily_returns,
+            as_of=as_of,
+            prev_weights=prev_weights,
+        )
+        return weights
 
     def _ols_forecasts(self, log_returns: pd.DataFrame) -> dict[str, float]:
         """Batched AR(p) OLS across symbols with complete/sufficient non-NaN history."""

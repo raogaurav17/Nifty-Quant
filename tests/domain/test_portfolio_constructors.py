@@ -214,3 +214,30 @@ def test_min_trade_delta_suppresses_small_drift_rebalance(synthetic_returns):
     )
     assert w["LOW1"] == pytest.approx(0.52)
     assert w["LOW2"] == pytest.approx(0.48)
+
+
+def test_composed_strategy_and_legacy_hydra_override_translation():
+    from nifty_quant.application.backtest_runner import load_config
+    from nifty_quant.domain.strategies.alpha import ComposedStrategy
+    from nifty_quant.domain.strategies.registry import build_composed_strategy
+
+    # Legacy strategy.top_k and strategy.max_weight overrides transparently route to portfolio.*
+    cfg = load_config([
+        "strategy=momentum_12_1",
+        "portfolio=risk_parity",
+        "strategy.top_k=7",
+        "strategy.max_weight=0.25",
+    ])
+    assert cfg.portfolio.method == "risk_parity"
+    assert cfg.portfolio.top_k == 7
+    assert cfg.portfolio.max_weight == pytest.approx(0.25)
+
+    composed = build_composed_strategy(
+        strategy_cfg={"name": "arima", "arima_p": 2, "fit_window": 40},
+        portfolio_cfg={"method": "equal_weight", "top_k": 5, "buffer_k": 8},
+    )
+    assert isinstance(composed, ComposedStrategy)
+    assert composed.require_positive_signal is True
+    assert composed.top_k == 5
+    assert composed.portfolio.buffer_k == 8
+

@@ -1,16 +1,9 @@
+# conf/strategy/arima.yaml — signal hyperparameters (sizing lives in conf/portfolio/)
 name: arima
-
 method: ols
 arima_p: 2
 arima_d: 0
 arima_q: 0
 fit_window: 60
 forecast_horizon: 1
-top_k: 10
-
-vol_lookback_days: 60
-max_weight: 0.20
-cash_buffer: 0.05
-target_annual_vol: 0.10
-
 max_workers: 4

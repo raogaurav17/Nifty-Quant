@@ -64,26 +64,42 @@ class Momentum12_1Strategy(Strategy):
         momentum_scores = momentum_scores.replace([float("inf"), float("-inf")], float("nan")).dropna()
         return {sym: float(val) for sym, val in momentum_scores.items()}
 
-    def select_and_weight(
+    def select_and_weight_with_signals(
         self,
         prices: pd.DataFrame,
         daily_returns: pd.DataFrame,
         as_of: pd.Timestamp,
-    ) -> pd.Series:
-        """Select top-k momentum symbols and compute inverse-volatility weights."""
-        selected = self._momentum_selection(
-            prices=prices,
-            daily_returns=daily_returns,
-            as_of=as_of,
-        )
-        if not selected:
-            return pd.Series(0.0, index=prices.columns)
+        prev_weights: pd.Series | None = None,
+    ) -> tuple[pd.Series, dict[str, float]]:
+        del prev_weights
+        scores = self.compute_signals(prices=prices, daily_returns=daily_returns, as_of=as_of)
+        if not scores:
+            return pd.Series(0.0, index=prices.columns), scores
+        momentum_scores = pd.Series(scores, dtype=float)
+        top_k = min(self.top_k, len(momentum_scores))
+        selected = momentum_scores.nlargest(top_k).index.tolist()
         weights = self._inverse_vol_weights(
             daily_returns=daily_returns,
             symbols=selected,
             as_of=as_of,
         )
-        return weights.reindex(prices.columns, fill_value=0.0)
+        return weights.reindex(prices.columns, fill_value=0.0), scores
+
+    def select_and_weight(
+        self,
+        prices: pd.DataFrame,
+        daily_returns: pd.DataFrame,
+        as_of: pd.Timestamp,
+        prev_weights: pd.Series | None = None,
+    ) -> pd.Series:
+        """Select top-k momentum symbols and compute inverse-volatility weights."""
+        weights, _ = self.select_and_weight_with_signals(
+            prices=prices,
+            daily_returns=daily_returns,
+            as_of=as_of,
+            prev_weights=prev_weights,
+        )
+        return weights
 
     def _momentum_selection(
         self,

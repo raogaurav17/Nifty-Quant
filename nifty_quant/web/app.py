@@ -147,11 +147,11 @@ def _dict_to_overrides(params: dict[str, Any]) -> list[str]:
         ("backtest.initial_capital",    "initial_capital",   float, 1_000.0, 1e11),
         ("backtest.rebalance_every",    "rebalance_every",   int,   1,       252),
         ("metrics.risk_free_rate",      "risk_free_rate",    float, 0.0,     0.30),
-        ("strategy.top_k",              "top_k",             int,   1,       50),
-        ("strategy.vol_lookback_days",  "vol_lookback_days", int,   10,      500),
-        ("strategy.max_weight",         "max_weight",        float, 0.01,    1.0),
-        ("strategy.cash_buffer",        "cash_buffer",       float, 0.0,     0.5),
-        ("strategy.target_annual_vol",  "target_annual_vol", float, 0.01,    1.0),
+        ("portfolio.top_k",             "top_k",             int,   1,       50),
+        ("portfolio.vol_lookback_days", "vol_lookback_days", int,   10,      500),
+        ("portfolio.max_weight",        "max_weight",        float, 0.01,    1.0),
+        ("portfolio.cash_buffer",       "cash_buffer",       float, 0.0,     0.5),
+        ("portfolio.target_annual_vol", "target_annual_vol", float, 0.01,    1.0),
     ):
         v = params.get(qp)
         if v not in (None, ""):
@@ -171,6 +171,7 @@ def _query_values(request: Request, base_cfg: dict[str, Any]) -> dict[str, Any]:
     """Extract form field values with fallbacks to defaults from base config."""
     params = request.query_params
     strat = base_cfg.get("strategy", {})
+    port = base_cfg.get("portfolio") or {}
     bt = base_cfg.get("backtest", {})
     metrics_cfg = base_cfg.get("metrics") or {}
 
@@ -180,6 +181,7 @@ def _query_values(request: Request, base_cfg: dict[str, Any]) -> dict[str, Any]:
     uni = base_cfg.get("universe", {})
     return {
         "strategy": _p("strategy", strat.get("name", "momentum_12_1")),
+        "portfolio": _p("portfolio", port.get("method", "inverse_vol")),
         "universe": _p("universe", uni.get("name", "nifty50")),
         "start_date": _p("start_date", bt.get("start_date", "2022-01-01")),
         "end_date": _p("end_date", bt.get("end_date") or ""),
@@ -187,11 +189,11 @@ def _query_values(request: Request, base_cfg: dict[str, Any]) -> dict[str, Any]:
         "rebalance_every": _p("rebalance_every", bt.get("rebalance_every", 21)),
         "execution_timing": _p("execution_timing", bt.get("execution_timing", "close")),
         "risk_free_rate": _p("risk_free_rate", metrics_cfg.get("risk_free_rate", 0.065)),
-        "top_k": _p("top_k", strat.get("top_k", 10)),
-        "vol_lookback_days": _p("vol_lookback_days", strat.get("vol_lookback_days", 60)),
-        "max_weight": _p("max_weight", strat.get("max_weight", 0.20)),
-        "cash_buffer": _p("cash_buffer", strat.get("cash_buffer", 0.05)),
-        "target_annual_vol": _p("target_annual_vol", strat.get("target_annual_vol", 0.10)),
+        "top_k": _p("top_k", port.get("top_k", strat.get("top_k", 10))),
+        "vol_lookback_days": _p("vol_lookback_days", port.get("vol_lookback_days", strat.get("vol_lookback_days", 60))),
+        "max_weight": _p("max_weight", port.get("max_weight", strat.get("max_weight", 0.20))),
+        "cash_buffer": _p("cash_buffer", port.get("cash_buffer", strat.get("cash_buffer", 0.05))),
+        "target_annual_vol": _p("target_annual_vol", port.get("target_annual_vol", strat.get("target_annual_vol", 0.10))),
         "lookback_days": _p("lookback_days", strat.get("lookback_days", 252)),
         "skip_recent_days": _p("skip_recent_days", strat.get("skip_recent_days", 21)),
         "arima_p": _p("arima_p", strat.get("arima_p", 2)),

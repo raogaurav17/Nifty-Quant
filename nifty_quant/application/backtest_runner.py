@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta
+import logging
 import os
 from pathlib import Path
 import threading
@@ -16,13 +17,17 @@ from nifty_quant.domain.backtest.engine import BacktestEngine
 from nifty_quant.domain.metrics import PerformanceMetrics, calculate_metrics
 from nifty_quant.domain.models import BacktestResult, DataAudit
 from nifty_quant.domain.strategies.base import Strategy
-from nifty_quant.domain.strategies.registry import build_strategy
+from nifty_quant.domain.strategies.registry import (
+    PORTFOLIO_SIZING_KEYS,
+    build_composed_strategy,
+)
 from nifty_quant.domain.universe.factory import build_universe
 from nifty_quant.infrastructure.data.cached_price_repository import CachedPriceRepository
 from nifty_quant.infrastructure.data.yahoo_price_repository import YahooPriceRepository
 from nifty_quant.infrastructure.execution.india_equities import IndiaEquitiesExecutionModel
 from nifty_quant.interfaces.universe_provider import UniverseProvider
 
+logger = logging.getLogger(__name__)
 _HYDRA_LOCK = threading.RLock()
 
 
@@ -56,17 +61,45 @@ def _parse_date(value: str | None) -> date | None:
     return date.fromisoformat(str(value))
 
 
+def _normalize_legacy_overrides(overrides: list[str] | None) -> list[str]:
+    """Translate legacy ``strategy.<sizing_key>=val`` overrides to ``portfolio.<sizing_key>=val``."""
+    if not overrides:
+        return []
+
+    normalized: list[str] = []
+    for item in overrides:
+        if "=" not in item:
+            normalized.append(item)
+            continue
+        raw_key, value = item.split("=", 1)
+        prefix = raw_key.lstrip("+~")
+        if prefix.startswith("strategy."):
+            subkey = prefix.split(".", 1)[1]
+            if subkey in PORTFOLIO_SIZING_KEYS:
+                logger.warning(
+                    "Legacy override '%s' is deprecated; redirecting to 'portfolio.%s=%s'.",
+                    item,
+                    subkey,
+                    value,
+                )
+                normalized.append(f"portfolio.{subkey}={value}")
+                continue
+        normalized.append(item)
+    return normalized
+
+
 def load_config(overrides: list[str] | None = None) -> DictConfig:
     """Load and compose the Hydra configuration programmatically (thread-safe)."""
     from hydra import compose, initialize_config_dir
     from hydra.core.global_hydra import GlobalHydra
 
     config_dir = str(Path(__file__).resolve().parents[2] / "conf")
+    clean_overrides = _normalize_legacy_overrides(overrides)
 
     with _HYDRA_LOCK:
         GlobalHydra.instance().clear()
         with initialize_config_dir(config_dir=config_dir, version_base=None):
-            cfg = compose(config_name="config", overrides=overrides or [])
+            cfg = compose(config_name="config", overrides=clean_overrides)
         return cfg
 
 
@@ -187,7 +220,8 @@ def build_backtest_snapshot(
     if progress_callback:
         progress_callback(0.12, f"Initializing strategy [{strategy_cfg.get('name', 'momentum')}]...")
 
-    strategy = build_strategy(strategy_cfg)
+    portfolio_cfg = config.get("portfolio") or {}
+    strategy = build_composed_strategy(strategy_cfg=strategy_cfg, portfolio_cfg=portfolio_cfg)
 
     backtest_cfg = config.get("backtest", {})
     rebalance_every = int(backtest_cfg.get("rebalance_every", 21))

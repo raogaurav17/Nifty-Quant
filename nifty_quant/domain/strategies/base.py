@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -15,6 +14,7 @@ class Strategy(ABC):
     DAYS_PER_YEAR: int = 252
     signal_label: str = "SIGNAL SCORE"
     rank_note: str = "Ranked by strategy signal score."
+    require_positive_signal: bool = False
 
     @abstractmethod
     def select_and_weight(
@@ -22,6 +22,7 @@ class Strategy(ABC):
         prices: pd.DataFrame,
         daily_returns: pd.DataFrame,
         as_of: pd.Timestamp,
+        prev_weights: pd.Series | None = None,
     ) -> pd.Series:
         """Compute portfolio weights for all universe symbols on a rebalance date.
 
@@ -29,11 +30,41 @@ class Strategy(ABC):
             prices: Historical adjusted close prices matrix (columns = symbols).
             daily_returns: Historical daily percentage returns matrix.
             as_of: Timestamp of the rebalance date.
+            prev_weights: Optional pre-rebalance drifted portfolio weights for turnover controls.
 
         Returns:
             Series of portfolio weights indexed by symbol (sum of weights <= 1.0).
         """
         raise NotImplementedError
+
+    def select_and_weight_with_signals(
+        self,
+        prices: pd.DataFrame,
+        daily_returns: pd.DataFrame,
+        as_of: pd.Timestamp,
+        prev_weights: pd.Series | None = None,
+    ) -> tuple[pd.Series, dict[str, float]]:
+        """Compute portfolio weights and raw signal scores in a single pass."""
+        try:
+            weights = self.select_and_weight(
+                prices=prices,
+                daily_returns=daily_returns,
+                as_of=as_of,
+                prev_weights=prev_weights,
+            )
+        except TypeError:
+            # Backward compatibility for custom Strategy subclasses without prev_weights arg
+            weights = self.select_and_weight(
+                prices=prices,
+                daily_returns=daily_returns,
+                as_of=as_of,
+            )
+        scores = self.compute_signals(
+            prices=prices,
+            daily_returns=daily_returns,
+            as_of=as_of,
+        )
+        return weights, scores
 
     @property
     @abstractmethod
