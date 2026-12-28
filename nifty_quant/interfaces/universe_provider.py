@@ -34,6 +34,11 @@ class UniverseProvider(ABC):
         """Mapping of historical constituent symbols to current data-provider tickers."""
         return {}
 
+    @property
+    def unavailable_symbols(self) -> dict[str, str]:
+        """Historical constituents with no data-provider history, mapped to a human-readable reason."""
+        return {}
+
     @abstractmethod
     def get_constituents(self, as_of: date | pd.Timestamp) -> list[str]:
         """Return the active universe constituent symbols as of a given date.

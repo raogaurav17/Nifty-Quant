@@ -208,5 +208,7 @@ def test_resolve_price_repo_forwards_symbol_aliases():
         force_refresh=False,
         price_repo=None,
         symbol_aliases=aliases,
+        unavailable_symbols={"HDFC.NS": "merged"},
     )
-    assert getattr(repo, "symbol_aliases", None) == aliases
+    assert getattr(repo.upstream, "symbol_aliases", None) == aliases
+    assert repo.upstream.unavailable_symbols == {"HDFC.NS": "merged"}

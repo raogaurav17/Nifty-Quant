@@ -6,8 +6,11 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 import json
 import logging
+import os
 from pathlib import Path
+import threading
 from typing import Sequence
+import uuid
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +119,14 @@ def subtract_intervals(
     return gaps
 
 
+def date_in_intervals(d: date, intervals: Sequence[DateInterval]) -> bool:
+    """Return True if date d lies inside any interval in intervals."""
+    for iv in intervals:
+        if iv.start <= d <= iv.end:
+            return True
+    return False
+
+
 class IntervalRegistry:
     """Manages covered date intervals per symbol and persists to disk."""
 
@@ -175,7 +186,17 @@ class IntervalRegistry:
             symbol: [iv.to_dict() for iv in intervals]
             for symbol, intervals in self._symbol_intervals.items()
         }
-        temp_file = self.registry_file.with_suffix(".tmp")
-        with open(temp_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        temp_file.replace(self.registry_file)
+        temp_file = self.registry_file.with_name(
+            f".{self.registry_file.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
+        )
+        try:
+            with open(temp_file, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+            temp_file.replace(self.registry_file)
+        except Exception:
+            if temp_file.exists():
+                try:
+                    temp_file.unlink()
+                except OSError:
+                    pass
+            raise

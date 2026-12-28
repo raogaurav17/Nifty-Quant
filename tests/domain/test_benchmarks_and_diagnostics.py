@@ -255,7 +255,7 @@ def test_execute_backtest_config_propagates_benchmark_warnings_and_aliases(monke
     captured_aliases: list[dict[str, str] | None] = []
 
     class StubYahooRepo(FakePriceRepository):
-        def __init__(self, symbol_aliases=None):
+        def __init__(self, symbol_aliases=None, **_kwargs):
             captured_aliases.append(symbol_aliases)
             super().__init__(data_map)
 
@@ -267,7 +267,7 @@ def test_execute_backtest_config_propagates_benchmark_warnings_and_aliases(monke
         def symbol_aliases(self):
             return {"OLD.NS": "NEW.NS"}
 
-    monkeypatch.setattr(backtest_runner, "YahooPriceRepository", StubYahooRepo)
+    monkeypatch.setattr(backtest_runner, "build_upstream_price_repository", StubYahooRepo)
     monkeypatch.setattr(
         backtest_runner,
         "build_universe",

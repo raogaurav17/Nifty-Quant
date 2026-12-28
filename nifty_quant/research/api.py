@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
-import inspect
-import os
-from pathlib import Path
 from typing import Any, Callable, Sequence
 
 import pandas as pd
@@ -21,8 +18,10 @@ from nifty_quant.domain.signals import (
 from nifty_quant.domain.strategies.alpha import AlphaModel
 from nifty_quant.domain.strategies.registry import available_strategies, build_alpha
 from nifty_quant.domain.universe.factory import build_universe
-from nifty_quant.infrastructure.data.cached_price_repository import CachedPriceRepository
-from nifty_quant.infrastructure.data.yahoo_price_repository import YahooPriceRepository
+from nifty_quant.infrastructure.data.manual_price_repository import (
+    DEFAULT_MANUAL_PRICES_DIR,
+    build_price_repository,
+)
 from nifty_quant.infrastructure.execution.india_equities import IndiaEquitiesExecutionModel
 from nifty_quant.interfaces.price_repository import PriceRepository
 
@@ -59,22 +58,18 @@ def _resolve_price_repo(
     force_refresh: bool,
     price_repo: PriceRepository | None,
     symbol_aliases: dict[str, str] | None = None,
+    unavailable_symbols: dict[str, str] | None = None,
+    manual_dir: str = DEFAULT_MANUAL_PRICES_DIR,
 ) -> PriceRepository:
     if price_repo is not None:
         return price_repo
-    if symbol_aliases and "symbol_aliases" in inspect.signature(YahooPriceRepository.__init__).parameters:
-        upstream = YahooPriceRepository(symbol_aliases=symbol_aliases)
-    else:
-        upstream = YahooPriceRepository()
-    if not use_cache:
-        return upstream
-    resolved_dir = cache_dir
-    if os.environ.get("VERCEL") and not Path(resolved_dir).is_absolute():
-        resolved_dir = "/tmp/cache_data"
-    return CachedPriceRepository(
-        upstream=upstream,
-        cache_dir=resolved_dir,
+    return build_price_repository(
+        symbol_aliases=symbol_aliases,
+        unavailable_symbols=unavailable_symbols,
+        use_cache=use_cache,
+        cache_dir=cache_dir,
         force_refresh=force_refresh,
+        manual_dir=manual_dir,
     )
 
 
@@ -169,6 +164,7 @@ def _load_aligned_for_signals(
         force_refresh=force_refresh,
         price_repo=price_repo,
         symbol_aliases=getattr(universe, "symbol_aliases", None),
+        unavailable_symbols=getattr(universe, "unavailable_symbols", None),
     )
     max_history = max((a.min_history_days for a in alphas.values()), default=60)
     warmup_days = max(60, int(max_history * 1.65) + 45)
@@ -178,7 +174,7 @@ def _load_aligned_for_signals(
     price_data = repo.get_prices(symbols=query_symbols, start_date=fetch_start, end_date=end_dt)
 
     helper_engine = BacktestEngine(price_repo=repo, execution_model=IndiaEquitiesExecutionModel())
-    prices, _, _, _ = helper_engine._align_market_data(price_data)
+    prices, _, _, _ = helper_engine._align_market_data(price_data, include_opens=False)
     if prices.empty:
         return pd.DataFrame(), pd.DataFrame(), pd.DatetimeIndex([]), universe
 

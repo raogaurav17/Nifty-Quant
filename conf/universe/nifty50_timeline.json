@@ -5,6 +5,9 @@
     "LTIM.NS": "LTM.NS",
     "IBULHSGFIN.NS": "SAMMAANCAP.NS"
   },
+  "unavailable_symbols": {
+    "HDFC.NS": "merged into HDFCBANK.NS on 2023-07-13; Yahoo Finance has purged its price history"
+  },
   "baseline_constituents": [
     "LT.NS",
     "HDFCBANK.NS",

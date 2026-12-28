@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import date, timedelta
 import logging
+import threading
 import time
 from typing import Iterator
 
@@ -22,25 +23,38 @@ DEFAULT_SYMBOL_ALIASES: dict[str, str] = {
     "IBULHSGFIN.NS": "SAMMAANCAP.NS",
 }
 
+_YFINANCE_LOG_LOCK = threading.Lock()
+_YFINANCE_CAPTURE_COUNT = 0
+_PREVIOUS_YF_LEVEL: int | None = None
+_PREVIOUS_YF_PROPAGATE: bool | None = None
+
 
 class _LogCaptureHandler(logging.Handler):
-    """Lightweight handler collecting WARNING/ERROR log records during a call."""
+    """Thread-scoped handler collecting WARNING/ERROR log records during a call."""
 
-    def __init__(self) -> None:
+    def __init__(self, thread_id: int) -> None:
         super().__init__(level=logging.WARNING)
+        self._thread_id = thread_id
         self.messages: list[str] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        self.messages.append(self.format(record))
+        if record.thread == self._thread_id:
+            self.messages.append(self.format(record))
 
 
 class YahooPriceRepository(PriceRepository):
     """Price repository backed by Yahoo Finance."""
 
-    def __init__(self, symbol_aliases: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        symbol_aliases: dict[str, str] | None = None,
+        unavailable_symbols: dict[str, str] | None = None,
+    ) -> None:
         self.symbol_aliases = dict(
             DEFAULT_SYMBOL_ALIASES if symbol_aliases is None else symbol_aliases
         )
+        # Symbols known to have no Yahoo history (e.g. purged after a merger): never queried
+        self.unavailable_symbols = dict(unavailable_symbols or {})
 
     def get_prices(
         self,
@@ -63,10 +77,17 @@ class YahooPriceRepository(PriceRepository):
 
         ticker_to_symbols: dict[str, list[str]] = {}
         for symbol in dict.fromkeys(symbols):
+            if symbol in self.unavailable_symbols:
+                logger.debug(
+                    "Skipping Yahoo query for %s: %s", symbol, self.unavailable_symbols[symbol]
+                )
+                continue
             query_ticker = self.symbol_aliases.get(symbol, symbol)
             ticker_to_symbols.setdefault(query_ticker, []).append(symbol)
 
         query_tickers = list(ticker_to_symbols.keys())
+        if not query_tickers:
+            return {}
 
         raw = self._download_with_retry(
             symbols=query_tickers,
@@ -75,18 +96,10 @@ class YahooPriceRepository(PriceRepository):
         )
         ticker_to_df = self._extract_symbol_data(raw=raw, symbols=query_tickers)
 
-        # Retry missing query tickers individually
+        # Retry missing query tickers individually when the request was a multi-symbol batch.
         missing_tickers = [ticker for ticker in query_tickers if ticker not in ticker_to_df]
-        for ticker in missing_tickers:
-            single_raw = self._download_with_retry(
-                symbols=[ticker],
-                start_date=start_date,
-                end_date=end_date,
-            )
-            single_data = self._extract_symbol_data(raw=single_raw, symbols=[ticker])
-            if ticker in single_data:
-                ticker_to_df[ticker] = single_data[ticker]
-            else:
+        if len(query_tickers) == 1:
+            for ticker in missing_tickers:
                 for canonical in ticker_to_symbols[ticker]:
                     if canonical != ticker:
                         logger.warning(
@@ -96,6 +109,36 @@ class YahooPriceRepository(PriceRepository):
                         )
                     else:
                         logger.warning("No Yahoo data returned for symbol %s", canonical)
+        elif missing_tickers:
+            # Guard against total outage / rate-limit retry storms: probe 1 ticker first.
+            probe_first_only = raw.empty and len(missing_tickers) > 3
+            for idx, ticker in enumerate(missing_tickers):
+                single_raw = self._download_with_retry(
+                    symbols=[ticker],
+                    start_date=start_date,
+                    end_date=end_date,
+                )
+                single_data = self._extract_symbol_data(raw=single_raw, symbols=[ticker])
+                if ticker in single_data:
+                    ticker_to_df[ticker] = single_data[ticker]
+                else:
+                    for canonical in ticker_to_symbols[ticker]:
+                        if canonical != ticker:
+                            logger.warning(
+                                "No Yahoo data returned for symbol %s (queried as %s)",
+                                canonical,
+                                ticker,
+                            )
+                        else:
+                            logger.warning("No Yahoo data returned for symbol %s", canonical)
+                    if probe_first_only and idx == 0:
+                        remaining = len(missing_tickers) - 1
+                        logger.warning(
+                            "Yahoo batch and probe (%s) both returned empty; skipping %d remaining ticker(s).",
+                            ticker,
+                            remaining,
+                        )
+                        break
 
         symbol_to_df: dict[str, pd.DataFrame] = {}
         for ticker, df in ticker_to_df.items():
@@ -155,20 +198,31 @@ class YahooPriceRepository(PriceRepository):
 
     @contextmanager
     def _capture_yfinance_errors(self) -> Iterator[list[str]]:
-        """Capture WARNING/ERROR logs from yfinance without spamming root handlers."""
+        """Capture thread-local WARNING/ERROR logs from yfinance safely across threads."""
+        global _YFINANCE_CAPTURE_COUNT, _PREVIOUS_YF_LEVEL, _PREVIOUS_YF_PROPAGATE
         yfinance_logger = logging.getLogger("yfinance")
-        previous_level = yfinance_logger.level
-        previous_propagate = yfinance_logger.propagate
-        handler = _LogCaptureHandler()
-        yfinance_logger.addHandler(handler)
-        yfinance_logger.setLevel(logging.WARNING)
-        yfinance_logger.propagate = False
+        handler = _LogCaptureHandler(thread_id=threading.get_ident())
+        with _YFINANCE_LOG_LOCK:
+            if _YFINANCE_CAPTURE_COUNT == 0:
+                _PREVIOUS_YF_LEVEL = yfinance_logger.level
+                _PREVIOUS_YF_PROPAGATE = yfinance_logger.propagate
+                yfinance_logger.setLevel(logging.WARNING)
+                yfinance_logger.propagate = False
+            _YFINANCE_CAPTURE_COUNT += 1
+            yfinance_logger.addHandler(handler)
         try:
             yield handler.messages
         finally:
-            yfinance_logger.removeHandler(handler)
-            yfinance_logger.setLevel(previous_level)
-            yfinance_logger.propagate = previous_propagate
+            with _YFINANCE_LOG_LOCK:
+                yfinance_logger.removeHandler(handler)
+                _YFINANCE_CAPTURE_COUNT -= 1
+                if _YFINANCE_CAPTURE_COUNT == 0:
+                    if _PREVIOUS_YF_LEVEL is not None:
+                        yfinance_logger.setLevel(_PREVIOUS_YF_LEVEL)
+                    if _PREVIOUS_YF_PROPAGATE is not None:
+                        yfinance_logger.propagate = _PREVIOUS_YF_PROPAGATE
+                    _PREVIOUS_YF_LEVEL = None
+                    _PREVIOUS_YF_PROPAGATE = None
 
     @staticmethod
     def _build_symbol_frame(sym_df: pd.DataFrame, symbol: str) -> pd.DataFrame:

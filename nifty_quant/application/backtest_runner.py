@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace as dataclass_replace
 from datetime import date, timedelta
-import inspect
 import logging
 import os
 from pathlib import Path
@@ -33,7 +32,11 @@ from nifty_quant.domain.strategies.registry import (
 )
 from nifty_quant.domain.universe.factory import build_universe
 from nifty_quant.infrastructure.data.cached_price_repository import CachedPriceRepository
-from nifty_quant.infrastructure.data.yahoo_price_repository import YahooPriceRepository
+from nifty_quant.infrastructure.data.manual_price_repository import (
+    DEFAULT_MANUAL_PRICES_DIR,
+    ManualPriceRepository,
+    build_upstream_price_repository,
+)
 from nifty_quant.infrastructure.execution.india_equities import IndiaEquitiesExecutionModel
 from nifty_quant.interfaces.price_repository import PriceRepository
 from nifty_quant.interfaces.universe_provider import UniverseProvider
@@ -235,11 +238,11 @@ def execute_backtest_config(
     if price_repo_override is not None:
         price_repo = price_repo_override
     else:
-        aliases = getattr(universe, "symbol_aliases", None)
-        if aliases and "symbol_aliases" in inspect.signature(YahooPriceRepository.__init__).parameters:
-            raw_price_repo = YahooPriceRepository(symbol_aliases=aliases)
-        else:
-            raw_price_repo = YahooPriceRepository()
+        unavailable_symbols = getattr(universe, "unavailable_symbols", None)
+        raw_price_repo = build_upstream_price_repository(
+            symbol_aliases=getattr(universe, "symbol_aliases", None),
+            unavailable_symbols=unavailable_symbols,
+        )
         use_cache = bool(data_cfg.get("use_cache", True))
         if use_cache:
             cache_dir = str(data_cfg.get("cache_dir", "data/cache"))
@@ -250,9 +253,14 @@ def execute_backtest_config(
                 upstream=raw_price_repo,
                 cache_dir=cache_dir,
                 force_refresh=force_refresh,
+                unavailable_symbols=unavailable_symbols,
             )
         else:
             price_repo = raw_price_repo
+        price_repo = ManualPriceRepository(
+            upstream=price_repo,
+            manual_dir=str(data_cfg.get("manual_prices_dir", DEFAULT_MANUAL_PRICES_DIR)),
+        )
 
     metrics_cfg = config.get("metrics") or {}
     risk_free_rate = float(metrics_cfg.get("risk_free_rate", 0.065))

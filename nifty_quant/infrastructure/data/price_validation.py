@@ -33,7 +33,23 @@ def remove_isolated_price_spikes(
     if prices.empty or "adj_close" not in prices.columns:
         return prices
 
-    clean = prices.sort_index().copy()
+    ordered = prices if prices.index.is_monotonic_increasing else prices.sort_index()
+    close_col = ordered["adj_close"]
+    if pd.api.types.is_numeric_dtype(close_col):
+        vals = close_col.to_numpy(dtype=float, copy=False)
+    else:
+        vals = pd.to_numeric(close_col, errors="coerce").to_numpy(dtype=float)
+
+    # Exact fast-path: every spike/glitch across both passes requires a move >= _REVERSAL_RATIO (3x)
+    # between consecutive positive finite bars. Skip pandas work completely when none exists.
+    valid_vals = vals[np.isfinite(vals) & (vals > 0.0)]
+    if len(valid_vals) < 3:
+        return ordered.copy()
+    ratios = valid_vals[1:] / valid_vals[:-1]
+    if not np.any((ratios >= _REVERSAL_RATIO) | (ratios <= 1.0 / _REVERSAL_RATIO)):
+        return ordered.copy()
+
+    clean = ordered.copy()
     close = pd.to_numeric(clean["adj_close"], errors="coerce")
     previous = close.shift(1)
     following = close.shift(-1)

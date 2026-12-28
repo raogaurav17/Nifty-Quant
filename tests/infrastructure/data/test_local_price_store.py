@@ -231,3 +231,50 @@ def test_price_validation_removes_multiday_extreme_split_glitch_with_volume():
     )
     cleaned_nan = remove_isolated_price_spikes(nan_anchor_df, "NANGLITCH.NS")
     assert [x for x in cleaned_nan["adj_close"] if pd.notna(x)] == [100.0, 100.0]
+
+
+def test_local_price_store_memory_cache_isolation_invalidation_and_read_many(tmp_path: Path):
+    import os
+    from nifty_quant.infrastructure.data.local_price_store import clear_memory_cache
+
+    clear_memory_cache()
+    store = LocalPriceStore(tmp_path, storage_format="csv")
+    dates = pd.date_range("2023-01-01", periods=4, freq="D")
+    for sym, base in (("AAA.NS", 100.0), ("BBB.NS", 200.0)):
+        df = pd.DataFrame({"adj_close": [base + i for i in range(4)], "volume": [100] * 4}, index=dates)
+        store.upsert(sym, df)
+
+    # Mutating returned frame must not corrupt cached copy
+    a1 = store.read("AAA.NS")
+    a1.iloc[0, 0] = -999.0
+    a2 = store.read("AAA.NS")
+    assert float(a2.iloc[0]["adj_close"]) == 100.0
+
+    # read_many returns inclusive sliced frames
+    many = store.read_many(["AAA.NS", "BBB.NS", "MISSING.NS"], start_date=date(2023, 1, 2), end_date=date(2023, 1, 3))
+    assert set(many.keys()) == {"AAA.NS", "BBB.NS"}
+    assert list(many["AAA.NS"]["adj_close"]) == [101.0, 102.0]
+
+    # External edit invalidates via mtime/size
+    p = tmp_path / "prices" / "AAA.NS.csv"
+    p.write_text("Date,adj_close,volume\n2023-01-01,555.0,100\n2023-01-02,556.0,100\n")
+    st = p.stat()
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    assert list(store.read("AAA.NS")["adj_close"]) == [555.0, 556.0]
+
+    # External deletion returns empty
+    p.unlink()
+    assert store.read("AAA.NS").empty
+
+
+def test_price_validation_fast_path_handles_unsorted_and_clean_frames():
+    from nifty_quant.infrastructure.data.price_validation import remove_isolated_price_spikes
+
+    dates = pd.DatetimeIndex(["2023-01-03", "2023-01-01", "2023-01-02"])
+    unsorted = pd.DataFrame({"adj_close": [103.0, 100.0, 101.0], "volume": [10, 10, 10]}, index=dates)
+    cleaned = remove_isolated_price_spikes(unsorted, "CLEAN.NS")
+    assert cleaned.index.is_monotonic_increasing
+    assert list(cleaned["adj_close"]) == [100.0, 101.0, 103.0]
+    # Caller mutation does not mutate input frame
+    cleaned.iloc[0, 0] = -1.0
+    assert float(unsorted.loc["2023-01-01", "adj_close"]) == 100.0

@@ -58,6 +58,10 @@ class DynamicUniverseProvider(UniverseProvider):
         self._symbol_aliases: dict[str, str] = (
             {str(k): str(v) for k, v in raw_aliases.items()} if raw_aliases else {}
         )
+        raw_unavailable = data.get("unavailable_symbols", {})
+        self._unavailable_symbols: dict[str, str] = (
+            {str(k): str(v) for k, v in raw_unavailable.items()} if raw_unavailable else {}
+        )
 
         self._baseline_date = _normalize_date(data.get("baseline_date", "2026-03-15"))
         self._baseline_constituents = set(data.get("baseline_constituents", []))
@@ -95,6 +99,11 @@ class DynamicUniverseProvider(UniverseProvider):
     def symbol_aliases(self) -> dict[str, str]:
         """Return a shallow copy of historical-to-current symbol aliases."""
         return dict(self._symbol_aliases)
+
+    @property
+    def unavailable_symbols(self) -> dict[str, str]:
+        """Return historical constituents known to have no provider data, with reasons."""
+        return dict(self._unavailable_symbols)
 
     def _build_intervals(self) -> None:
         """Pre-compute and validate the constituent set for every historical interval."""

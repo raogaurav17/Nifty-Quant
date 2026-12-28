@@ -455,3 +455,74 @@ def test_extract_symbol_data_rejects_single_level_for_multiple_symbols(caplog):
 
     assert result == {}
     assert "single-level columns" in caplog.text
+
+
+def test_single_symbol_empty_response_is_not_retried_twice(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_download(**kwargs):
+        calls.append(list(kwargs["tickers"]))
+        return pd.DataFrame()
+
+    monkeypatch.setattr(
+        "nifty_quant.infrastructure.data.yahoo_price_repository.yf.download",
+        fake_download,
+    )
+
+    res = YahooPriceRepository().get_prices(["NIFTYBEES.NS"], date(2024, 1, 1), date(2024, 1, 5))
+    assert res == {}
+    assert calls == [["NIFTYBEES.NS"]]
+
+
+def test_multi_symbol_total_failure_probes_once_and_stops(monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_download(**kwargs):
+        calls.append(list(kwargs["tickers"]))
+        return pd.DataFrame()
+
+    monkeypatch.setattr(
+        "nifty_quant.infrastructure.data.yahoo_price_repository.yf.download",
+        fake_download,
+    )
+
+    syms = [f"S{i}.NS" for i in range(10)]
+    res = YahooPriceRepository().get_prices(syms, date(2024, 1, 1), date(2024, 1, 5))
+    assert res == {}
+    # 1 batch call + 1 probe call = 2 total (NOT 11!)
+    assert len(calls) == 2
+    assert calls[0] == syms
+    assert calls[1] == ["S0.NS"]
+
+
+def test_capture_yfinance_errors_is_thread_safe():
+    import logging
+    import threading
+    import time
+
+    yf_logger = logging.getLogger("yfinance")
+    orig_level = yf_logger.level
+    orig_propagate = yf_logger.propagate
+    barrier = threading.Barrier(2)
+    repo = YahooPriceRepository()
+    captured: dict[str, list[str]] = {}
+
+    def worker(tag: str):
+        with repo._capture_yfinance_errors() as msgs:
+            barrier.wait(timeout=5)
+            yf_logger.warning("msg-%s", tag)
+            time.sleep(0.02)
+            captured[tag] = list(msgs)
+
+    t1 = threading.Thread(target=worker, args=("A",))
+    t2 = threading.Thread(target=worker, args=("B",))
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+
+    assert captured["A"] == ["msg-A"]
+    assert captured["B"] == ["msg-B"]
+    assert yf_logger.level == orig_level
+    assert yf_logger.propagate == orig_propagate
+    assert not any(type(h).__name__ == "_LogCaptureHandler" for h in yf_logger.handlers)

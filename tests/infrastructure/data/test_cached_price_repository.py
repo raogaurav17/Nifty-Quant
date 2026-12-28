@@ -107,13 +107,36 @@ def test_cached_repo_does_not_permanently_cache_today(tmp_path: Path):
     today = date.today()
     start = today - timedelta(days=3)
     upstream = DummyPriceRepo()
-    cached = CachedPriceRepository(upstream=upstream, cache_dir=tmp_path)
+    cached = CachedPriceRepository(upstream=upstream, cache_dir=tmp_path, tail_recheck_seconds=0)
 
     cached.get_prices(["AAA.NS"], start_date=start, end_date=today)
     assert len(upstream.call_history) == 1
 
     # Querying up to today again must still re-fetch today (not freeze incomplete intraday data)
     cached.get_prices(["AAA.NS"], start_date=start, end_date=today)
+    assert len(upstream.call_history) == 2
+
+
+def test_cached_repo_memoizes_recent_tail_check(tmp_path: Path):
+    from datetime import timedelta
+
+    today = date.today()
+    start = today - timedelta(days=3)
+    upstream = DummyPriceRepo()
+    cached = CachedPriceRepository(upstream=upstream, cache_dir=tmp_path)
+
+    cached.get_prices(["AAA.NS"], start_date=start, end_date=today)
+    assert len(upstream.call_history) == 1
+
+    # Back-to-back request (even from a fresh instance) is served from disk within the TTL
+    again = CachedPriceRepository(upstream=upstream, cache_dir=tmp_path)
+    res = again.get_prices(["AAA.NS"], start_date=start, end_date=today)
+    assert len(upstream.call_history) == 1
+    assert not res["AAA.NS"].empty
+
+    # Expired memo triggers a fresh check of today's bar
+    expired = CachedPriceRepository(upstream=upstream, cache_dir=tmp_path, tail_recheck_seconds=0)
+    expired.get_prices(["AAA.NS"], start_date=start, end_date=today)
     assert len(upstream.call_history) == 2
 
 
@@ -275,3 +298,141 @@ def test_force_refresh_logs_warning_when_upstream_returns_empty(tmp_path: Path, 
 
     assert res == {}
     assert "Force refresh returned empty data for EMPTY.NS" in caplog.text
+
+
+def test_intraday_partial_bar_does_not_trigger_false_full_refresh(tmp_path: Path, monkeypatch):
+    import datetime as dt
+    from datetime import timedelta
+    import nifty_quant.infrastructure.data.cached_price_repository as cpr
+
+    class FakeDate(dt.date):
+        _today = date(2026, 12, 28)
+
+        @classmethod
+        def today(cls):
+            return cls._today
+
+    class IntradayUpstream(PriceRepository):
+        def __init__(self) -> None:
+            self.calls: list[tuple[date, date | None]] = []
+            self.intraday = True
+
+        def get_prices(self, symbols, start_date, end_date=None):
+            self.calls.append((start_date, end_date))
+            end = end_date or FakeDate._today
+            idx = pd.bdate_range(start_date, end)
+            vals = [100.0 + (d - pd.Timestamp("2026-01-01")).days * 0.1 for d in idx]
+            df = pd.DataFrame({"adj_close": vals, "volume": [1000] * len(idx)}, index=idx)
+            if self.intraday and pd.Timestamp(FakeDate._today) in df.index:
+                df.loc[pd.Timestamp(FakeDate._today), "adj_close"] *= 0.99
+            return {s: df for s in symbols}
+
+    monkeypatch.setattr(cpr, "date", FakeDate)
+    upstream = IntradayUpstream()
+    cache_dir = tmp_path / "cache"
+
+    # Cold load on Dec 28 while market is open (saves intraday bar for Dec 28)
+    repo = CachedPriceRepository(upstream=upstream, cache_dir=cache_dir, tail_recheck_seconds=0)
+    repo.get_prices(["AAA.NS"], start_date=date(2026, 1, 1), end_date=None)
+
+    # Next day, Dec 28 closes 1% higher than the saved intraday bar
+    FakeDate._today = date(2026, 12, 29)
+    upstream.intraday = False
+    upstream.calls.clear()
+
+    repo_next = CachedPriceRepository(upstream=upstream, cache_dir=cache_dir, tail_recheck_seconds=0)
+    res = repo_next.get_prices(["AAA.NS"], start_date=date(2026, 1, 1), end_date=None)
+
+    # Must NOT trigger a full-span refresh back to 2026-01-01; only incremental fetch from confirmed anchor
+    assert len(upstream.calls) == 1
+    assert upstream.calls[0][0] >= date(2026, 12, 24)
+    assert upstream.calls[0][1] == date(2026, 12, 29)
+    # Dec 28 bar is updated cleanly to the settled close
+    expected_dec28 = 100.0 + (pd.Timestamp("2026-12-28") - pd.Timestamp("2026-01-01")).days * 0.1
+    assert float(res["AAA.NS"].loc["2026-12-28", "adj_close"]) == pytest.approx(expected_dec28)
+
+    # Anchor selection ignores unconfirmed Dec 29 intraday bar
+    dec29_repo = CachedPriceRepository(upstream=upstream, cache_dir=cache_dir, tail_recheck_seconds=0)
+    existing = dec29_repo.store.read("AAA.NS")
+    covered = dec29_repo.registry.get_intervals("AAA.NS")
+    from nifty_quant.infrastructure.data.date_intervals import DateInterval
+
+    anchor_iv = dec29_repo._expand_gap_with_anchor(
+        DateInterval(date(2026, 12, 29), date(2026, 12, 30)),
+        existing,
+        covered_intervals=covered,
+        today=date(2026, 12, 29),
+    )
+    assert anchor_iv.start < date(2026, 12, 29)
+    assert anchor_iv.start == date(2026, 12, 28)
+    assert (date(2026, 12, 29) - timedelta(days=1)) == date(2026, 12, 28)
+
+
+def test_cold_symbol_empty_in_mixed_batch_not_poisoned_in_tail_checks(tmp_path: Path):
+    from datetime import timedelta
+
+    today = date.today()
+    start = today - timedelta(days=365 * 3)
+
+    class FlakyColdBatchRepo(PriceRepository):
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+
+        def get_prices(self, symbols, start_date, end_date=None):
+            self.calls.append(list(symbols))
+            end = end_date or today
+            idx = pd.bdate_range(start_date, end)
+            out = {}
+            for s in symbols:
+                if s == "GOOD.NS":
+                    out[s] = pd.DataFrame({"adj_close": [100.0] * len(idx), "volume": [1000] * len(idx)}, index=idx)
+                elif s == "COLD.NS" and len(self.calls) >= 2:
+                    out[s] = pd.DataFrame({"adj_close": [50.0] * len(idx), "volume": [500] * len(idx)}, index=idx)
+            return out
+
+    upstream = FlakyColdBatchRepo()
+    repo1 = CachedPriceRepository(upstream=upstream, cache_dir=tmp_path)
+    repo1.get_prices(["GOOD.NS", "COLD.NS"], start_date=start, end_date=today)
+
+    # Second call immediately afterward MUST retry COLD.NS (not suppress it for 15 minutes)
+    repo2 = CachedPriceRepository(upstream=upstream, cache_dir=tmp_path)
+    res2 = repo2.get_prices(["GOOD.NS", "COLD.NS"], start_date=start, end_date=today)
+
+    assert "COLD.NS" in res2
+    assert any("COLD.NS" in c for c in upstream.calls[1:])
+
+
+def test_cached_repo_skips_unavailable_symbols_without_cache_miss(tmp_path: Path, caplog):
+    import logging
+
+    upstream = DummyPriceRepo()
+    cached = CachedPriceRepository(
+        upstream=upstream,
+        cache_dir=tmp_path,
+        unavailable_symbols={"HDFC.NS": "merged"},
+    )
+    with caplog.at_level(logging.INFO, logger="nifty_quant.infrastructure.data.cached_price_repository"):
+        res = cached.get_prices(["HDFC.NS"], start_date=date(2023, 1, 1), end_date=date(2023, 1, 10))
+
+    assert res == {}
+    assert upstream.call_history == []
+    assert "Cache miss" not in caplog.text
+
+
+def test_cached_repo_concurrent_access_is_thread_safe(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    upstream = DummyPriceRepo()
+    symbols = [f"SYM{i}.NS" for i in range(12)]
+
+    def worker(sym: str) -> int:
+        repo = CachedPriceRepository(upstream=upstream, cache_dir=tmp_path)
+        res = repo.get_prices([sym], start_date=date(2023, 1, 1), end_date=date(2023, 1, 10))
+        return len(res[sym])
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        counts = list(ex.map(worker, symbols))
+
+    assert counts == [10] * len(symbols)
+    reader = CachedPriceRepository(upstream=upstream, cache_dir=tmp_path)
+    assert set(reader.registry._symbol_intervals.keys()) == set(symbols)

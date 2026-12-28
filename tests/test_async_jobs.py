@@ -34,17 +34,19 @@ def mock_yahoo_prices(tmp_path):
     def fake_get_prices(self, symbols, start_date, end_date=None):
         return {s: data.get(s, fake_df1) for s in symbols}
 
-    def fake_cached_init(self, upstream, cache_dir="data/cache", force_refresh=False):
+    def fake_cached_init(self, upstream, cache_dir="data/cache", force_refresh=False, **_kwargs):
         self.upstream = upstream
         self.cache_dir = tmp_path
         self.force_refresh = force_refresh
+        self.tail_recheck_seconds = 0
+        self._tail_checks = {}
+        self.unavailable_symbols = set(_kwargs.get("unavailable_symbols") or ())
         from nifty_quant.infrastructure.data.date_intervals import IntervalRegistry
         from nifty_quant.infrastructure.data.local_price_store import LocalPriceStore
         self.registry = IntervalRegistry(self.cache_dir / "intervals.json")
         self.store = LocalPriceStore(self.cache_dir)
 
     with (
-        patch("nifty_quant.application.backtest_runner.YahooPriceRepository.get_prices", new=fake_get_prices),
         patch("nifty_quant.infrastructure.data.yahoo_price_repository.YahooPriceRepository.get_prices", new=fake_get_prices),
         patch("nifty_quant.application.backtest_runner.CachedPriceRepository.__init__", new=fake_cached_init),
         patch("nifty_quant.infrastructure.data.cached_price_repository.CachedPriceRepository.__init__", new=fake_cached_init),

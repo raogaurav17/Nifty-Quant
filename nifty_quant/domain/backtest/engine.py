@@ -105,6 +105,7 @@ class BacktestEngine:
 
         prices, adj_opens, dropped_symbols, stale_price_fills = self._align_market_data(
             price_data=price_data,
+            include_opens=(self.execution_timing == "next_open"),
         )
 
         audit_warnings: list[str] = []
@@ -126,10 +127,24 @@ class BacktestEngine:
         missing_symbols = sorted(s for s in eval_expected_symbols if s not in price_data or price_data[s].empty)
         eval_dropped = sorted(s for s in dropped_symbols if s in eval_expected_set)
         if missing_symbols:
-            preview = ", ".join(missing_symbols[:8])
-            suffix = f" (+{len(missing_symbols) - 8} more)" if len(missing_symbols) > 8 else ""
+            known_unavailable = getattr(universe_provider, "unavailable_symbols", {}) or {}
+            known = [s for s in missing_symbols if s in known_unavailable]
+            unknown = [s for s in missing_symbols if s not in known_unavailable]
+            if known:
+                details = "; ".join(f"{s} ({known_unavailable[s]})" for s in known)
+                msg = (
+                    f"{len(known)} historical constituent(s) have no available price history and were "
+                    f"excluded while in the index: {details}. Add data/manual_prices/<SYMBOL>.csv to include them."
+                )
+                audit_warnings.append(msg)
+                logger.info(msg)
+        else:
+            unknown = []
+        if unknown:
+            preview = ", ".join(unknown[:8])
+            suffix = f" (+{len(unknown) - 8} more)" if len(unknown) > 8 else ""
             msg = (
-                f"{len(missing_symbols)} expected constituent(s) returned no market data "
+                f"{len(unknown)} expected constituent(s) returned no market data "
                 f"and were excluded: {preview}{suffix}."
             )
             audit_warnings.append(msg)
@@ -630,6 +645,7 @@ class BacktestEngine:
     def _align_market_data(
         self,
         price_data: dict[str, pd.DataFrame],
+        include_opens: bool = True,
     ) -> tuple[pd.DataFrame, pd.DataFrame, list[str], int]:
         """Align adjusted close and optional adjusted open prices without post-delisting ffill."""
         adj_close_series: list[pd.Series] = []
@@ -641,27 +657,40 @@ class BacktestEngine:
                 dropped_symbols.append(symbol)
                 continue
 
-            clean = df.sort_index()
-            clean = clean[~clean.index.duplicated(keep="last")]
-            adj_close = pd.to_numeric(clean["adj_close"], errors="coerce").where(lambda s: s > 0.0)
-            if adj_close.dropna().empty:
+            clean = df if df.index.is_monotonic_increasing else df.sort_index()
+            if not clean.index.is_unique:
+                clean = clean[~clean.index.duplicated(keep="last")]
+            raw_adj = clean["adj_close"]
+            if not pd.api.types.is_numeric_dtype(raw_adj):
+                raw_adj = pd.to_numeric(raw_adj, errors="coerce")
+            adj_close = raw_adj.where(raw_adj > 0.0)
+            if not adj_close.notna().any():
                 dropped_symbols.append(symbol)
                 continue
 
             adj_close_series.append(adj_close.rename(symbol))
 
-            if "open" in clean.columns and "close" in clean.columns:
-                raw_open = pd.to_numeric(clean["open"], errors="coerce").where(lambda s: s > 0.0)
-                raw_close = pd.to_numeric(clean["close"], errors="coerce").where(lambda s: s > 0.0)
+            if include_opens and "open" in clean.columns and "close" in clean.columns:
+                raw_open = clean["open"]
+                if not pd.api.types.is_numeric_dtype(raw_open):
+                    raw_open = pd.to_numeric(raw_open, errors="coerce")
+                raw_open = raw_open.where(raw_open > 0.0)
+                raw_close = clean["close"]
+                if not pd.api.types.is_numeric_dtype(raw_close):
+                    raw_close = pd.to_numeric(raw_close, errors="coerce")
+                raw_close = raw_close.where(raw_close > 0.0)
                 adj_factor = adj_close / raw_close
-                adj_open = (raw_open * adj_factor).where(lambda s: s > 0.0)
-                if not adj_open.dropna().empty:
+                adj_open = raw_open * adj_factor
+                adj_open = adj_open.where(adj_open > 0.0)
+                if adj_open.notna().any():
                     adj_open_series.append(adj_open.rename(symbol))
 
         if not adj_close_series:
             return pd.DataFrame(), pd.DataFrame(), sorted(dropped_symbols), 0
 
-        prices = pd.concat(adj_close_series, axis=1).sort_index()
+        prices = pd.concat(adj_close_series, axis=1)
+        if not prices.index.is_monotonic_increasing:
+            prices = prices.sort_index()
         prices = prices.dropna(axis=1, how="all").dropna(how="all")
 
         # Forward-fill ONLY short interior gaps between each symbol's first and last real bar.
@@ -682,8 +711,10 @@ class BacktestEngine:
                     stale_fills += missing_before - missing_after
                     prices.loc[first_valid:last_valid, col] = filled
 
-        if adj_open_series:
-            adj_opens = pd.concat(adj_open_series, axis=1).sort_index()
+        if include_opens and adj_open_series:
+            adj_opens = pd.concat(adj_open_series, axis=1)
+            if not adj_opens.index.is_monotonic_increasing:
+                adj_opens = adj_opens.sort_index()
             adj_opens = adj_opens.reindex(index=prices.index, columns=prices.columns)
         else:
             adj_opens = pd.DataFrame()
@@ -697,5 +728,5 @@ class BacktestEngine:
     ) -> pd.DataFrame:
         """Backward-compatible wrapper returning aligned adjusted-close prices."""
         del is_dynamic
-        prices, _, _, _ = self._align_market_data(price_data)
+        prices, _, _, _ = self._align_market_data(price_data, include_opens=False)
         return prices
